@@ -871,12 +871,13 @@ func (s *Server) reseedGoalsPrompt() {
 }
 
 // reseedMainAgentPrompt 把 mainagent 提示词刷成【当前代码默认】——默认正文新增了「目标全部
-// 达成后 add_intent 直投意图时,反问人是否登记为正式目标」这段引导,而 SeedPromptIfEmpty 首插入
-// only,旧库已有版本收不到。用版本管理【追加一个新版本】并切过去(ResetPromptToDefault),旧版本仍
-// 保留在历史里,用户若自定义过可从版本记录找回。settings flag 守卫 → 只做一次。全新库无需处理
-// (SeedPromptIfEmpty 已 seed 最新默认)。与 reseedGoalsPrompt 完全同构。
+// 达成后 add_intent 直投意图时,反问人是否登记为正式目标」以及「下发意图后直接结束本轮,
+// 不要用 sleep 轮询等 worker」两段引导,而 SeedPromptIfEmpty 首插入 only,旧库已有版本收不到。
+// 用版本管理【追加一个新版本】并切过去(ResetPromptToDefault),旧版本仍保留在历史里,用户若
+// 自定义过可从版本记录找回。settings flag 守卫 → 每次默认有实质变更就 bump 下面的 flag。
+// 全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。与 reseedGoalsPrompt 完全同构。
 func (s *Server) reseedMainAgentPrompt() {
-	const flag = "mainagent_prompt_task_reopen_v2"
+	const flag = "mainagent_prompt_no_poll_v3"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -897,7 +898,7 @@ func (s *Server) reseedMainAgentPrompt() {
 		log.Printf("[prompts] mainagent 提示词重刷为新默认失败: %v", err)
 		return
 	}
-	log.Printf("[prompts] mainagent 提示词已追加新默认版本(加入目标达成后反问建目标,一次性)")
+	log.Printf("[prompts] mainagent 提示词已追加新默认版本(下发意图后即结束本轮,禁止 sleep 轮询,一次性)")
 }
 
 // reseedAutoPrompt 把 auto 提示词刷成【当前代码默认】——加入 resume_task /
