@@ -174,3 +174,53 @@ func TestStampOps(t *testing.T) {
 		t.Fatalf("node 3 revived (not cold) → stamp must be cleared, got %+v", got[3])
 	}
 }
+
+// 回归:小图上必须能识别出可折叠块。旧实现拿「未覆盖冷节点数」当触发阈值(n=20),
+// 一个 27 节点的任务里冷节点最多 5 个,阈值永远够不着 → 一次都不压 → 播报板
+// 「压缩」恒为空。触发判据必须是块数(存在一个 ≥K 的块就压),不是节点数。
+func TestGroup_SmallGraphStillYieldsBlock(t *testing.T) {
+	// 一条已settle的链 3→11→12→20,外加一个孤立冷节点 8(父 6 不在冷集内)
+	g := newColdGraph([]cgNode{
+		{ID: 3, Kind: db.KindIntent, State: "done"},
+		{ID: 8, Kind: db.KindIntent, State: "stopped"},
+		{ID: 11, Kind: db.KindFact, State: "confirmed"},
+		{ID: 12, Kind: db.KindIntent, State: "done"},
+		{ID: 20, Kind: db.KindFact, State: "confirmed"},
+		{ID: 1, Kind: db.KindFact, State: "origin"},
+		{ID: 6, Kind: db.KindFact, State: "confirmed"},
+	}, []cgEdge{
+		{From: 1, Rel: db.RelDerivedFrom, To: 3},
+		{From: 3, Rel: db.RelYields, To: 11},
+		{From: 6, Rel: db.RelDerivedFrom, To: 8},
+		{From: 11, Rel: db.RelDerivedFrom, To: 12},
+		{From: 12, Rel: db.RelYields, To: 20},
+	})
+	p := defaultColdParams()
+	r11, r8 := int64(11), int64(8)
+	stamps := map[int64]*int64{3: &r11, 8: &r8, 11: &r11, 12: &r11, 20: &r11}
+	elig := g.eligibleCold(g.structuralCold(g.hotSet()), stamps, 24, p)
+	if len(elig) != 5 {
+		t.Fatalf("eligible = %d, want 5", len(elig))
+	}
+	blocks := g.group(elig, p)
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1 — 5 个冷节点里有一条 4 节点链必须成块", len(blocks))
+	}
+	want := []int64{3, 11, 12, 20}
+	if len(blocks[0].Members) != len(want) {
+		t.Fatalf("members = %v, want %v", blocks[0].Members, want)
+	}
+	for i := range want {
+		if blocks[0].Members[i] != want[i] {
+			t.Fatalf("members = %v, want %v", blocks[0].Members, want)
+		}
+	}
+}
+
+// deleted 意图不进冷集:删掉的意图不该再花一次 LLM 去总结,也不该被 digest 藏起来。
+func TestStructuralCold_ExcludesDeleted(t *testing.T) {
+	g := newColdGraph([]cgNode{{ID: 22, Kind: db.KindIntent, State: "deleted"}}, nil)
+	if cold := g.structuralCold(map[int64]bool{}); len(cold) != 0 {
+		t.Fatalf("deleted intent must not be foldable, got %v", cold)
+	}
+}

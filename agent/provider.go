@@ -334,7 +334,23 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
 	// Norma's limiter allows a full-window burst and excludes establishment
 	// retries. Enforce limits on HTTP attempts instead; do not also enable it.
-	return llm.NewProvider(lc)
+	p, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	// Only the OpenAI chat-completions body replays reasoning_content verbatim;
+	// Anthropic drops old thinking server-side and Gemini only reuses thinking
+	// blocks for thought signatures. ARTEX_TRIM_STALE_THINKING=0/false/off
+	// disables the trim for strict gateways that demand original reasoning.
+	if c.Format == llm.FormatOpenAI {
+		if trimStaleToolsEnabled() {
+			p = withStaleToolTrim(p)
+		}
+		if !isFalsy(os.Getenv("ARTEX_TRIM_STALE_THINKING")) {
+			p = withStaleThinkingTrim(p)
+		}
+	}
+	return p, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,

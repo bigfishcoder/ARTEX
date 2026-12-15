@@ -340,10 +340,57 @@ function intentToSession(n: TaskNode): Session {
   };
 }
 
+function refIds(ids: string[]): string {
+  return ids.map((id) => `#${id}`).join(" ");
+}
+
+// 徽标里最多列 2 个 id（按编号降序，优先显示最近的上游意图），其余折叠成 +N。
+function badgeIds(ids: string[]): string {
+  const sorted = [...ids].sort((a, b) => Number(b) - Number(a));
+  if (sorted.length <= 2) return refIds(sorted);
+  return `${refIds(sorted.slice(0, 2))} +${sorted.length - 2}`;
+}
+
+type IntentLineageMeta = { fromIntents: string[]; parents: string[]; yields: string[] };
+
+function IntentLineageBadges({ lineage, compact }: { lineage: IntentLineageMeta; compact?: boolean }) {
+  const { ui } = useUITranslation();
+  const { fromIntents, parents, yields } = lineage;
+  if (!fromIntents.length && !yields.length) return null;
+  const sortedFrom = [...fromIntents].sort((a, b) => Number(b) - Number(a));
+  const sortedYields = [...yields].sort((a, b) => Number(b) - Number(a));
+  return (
+    <>
+      {sortedFrom.length > 0 && (
+        <span
+          className="shrink-0 rounded border border-violet-500/40 bg-violet-500/10 px-1 py-0.5 text-[10px] font-medium tabular-nums text-violet-700 dark:text-violet-300"
+          title={[
+            ui("taskWorkers.continuesFrom", { ids: refIds(sortedFrom) }),
+            parents.length > 0 ? ui("taskWorkers.continuesVia", { facts: refIds(parents) }) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        >
+          {ui("taskWorkers.continuesBadge", { ids: badgeIds(fromIntents) })}
+        </span>
+      )}
+      {!compact && sortedYields.length > 0 && (
+        <span
+          className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
+          title={ui("taskWorkers.yieldsTitle", { ids: refIds(sortedYields) })}
+        >
+          {ui("taskWorkers.yieldsBadge", { ids: badgeIds(yields) })}
+        </span>
+      )}
+    </>
+  );
+}
+
 function SessionItem({
   s,
   active,
   displayTitle,
+  lineage,
   hasPending,
   unread,
   onClick,
@@ -354,6 +401,7 @@ function SessionItem({
   s: Session;
   active: boolean;
   displayTitle: string;
+  lineage?: IntentLineageMeta;
   hasPending?: boolean;
   unread?: number;
   onClick: () => void;
@@ -395,6 +443,7 @@ function SessionItem({
             #{s.intent_id}
           </span>
         )}
+        {lineage && <IntentLineageBadges lineage={lineage} />}
         {s.inherited && s.source_task_id && (
           <Badge variant="outline" className="shrink-0">
             {ui("screen.3afe69a08aa62f")}
@@ -1186,7 +1235,18 @@ export function SessionsTab({
   // For each worker session (intent), derive the display title from the intent
   // payload summary. Also store the full TaskNode for the hover-JSON tooltip.
   const sessionMeta = React.useMemo(() => {
-    const map = new Map<string, { title: string; json: unknown; deleted: boolean; deleteReason: string }>();
+    const map = new Map<
+      string,
+      {
+        title: string;
+        json: unknown;
+        deleted: boolean;
+        deleteReason: string;
+        fromIntents: string[];
+        parents: string[];
+        yields: string[];
+      }
+    >();
     for (const node of allIntents) {
       let title = `Intent ${node.id}`;
       let parsedPayload: unknown = node.payload;
@@ -1203,7 +1263,15 @@ export function SessionsTab({
         }
       }
       const json = { ...node, payload: parsedPayload };
-      map.set(node.id, { title, json, deleted, deleteReason });
+      map.set(node.id, {
+        title,
+        json,
+        deleted,
+        deleteReason,
+        fromIntents: node.from_intents ?? [],
+        parents: node.parents ?? [],
+        yields: node.yields ?? [],
+      });
     }
     return map;
   }, [allIntents]);
@@ -1729,6 +1797,7 @@ export function SessionsTab({
                           s={s}
                           active={s.id === activeId}
                           displayTitle={meta?.title ?? s.title}
+                          lineage={meta}
                           hasPending={hasPendingForSession(s)}
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
@@ -1799,6 +1868,11 @@ export function SessionsTab({
                   titleEl
                 );
               })()}
+              {active.role === "worker" &&
+                (() => {
+                  const lm = sessionMeta.get(active.id);
+                  return lm ? <IntentLineageBadges lineage={lm} /> : null;
+                })()}
               <SideQuestionButton side={side} />
               {activeResolution && (
                 <Tooltip>

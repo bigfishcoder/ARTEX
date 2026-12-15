@@ -252,6 +252,14 @@ type TaskNodeDTO struct {
 	SourceTaskID string `json:"source_task_id,omitempty"`
 	Inherited    bool   `json:"inherited,omitempty"`
 	DeleteReason string `json:"delete_reason,omitempty"` // 意图假删除(state='deleted')时的删除原因
+
+	// 意图血缘（仅 /api/exploration/intents 填充，供 Workers 列表直观展示接续关系）：
+	//   parents      上游节点 id（派生自的事实/发现/意图）
+	//   from_intents 上游意图 id（这些事实由哪些意图产出，即本意图接续了谁）
+	//   yields       本意图产出的下游节点 id（事实/发现）
+	Parents     []string `json:"parents,omitempty"`
+	FromIntents []string `json:"from_intents,omitempty"`
+	Yields      []string `json:"yields,omitempty"`
 }
 
 func taskNodeDTO(n *db.Node) TaskNodeDTO {

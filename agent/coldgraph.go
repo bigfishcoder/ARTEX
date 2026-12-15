@@ -133,9 +133,16 @@ func (g *coldGraph) hotSet() map[int64]bool {
 
 // structuralCold is the set of foldable nodes that are currently not hot — i.e.
 // settled + blood-inactive (§2 rules 1+2), before the ≥R debounce is applied.
+// deleted intents are excluded: they were removed by a human (or replaced), and
+// folding them spends an LLM call to summarize something the graph no longer
+// contains — and it would hide them behind a digest instead of leaving the
+// deletion visible.
 func (g *coldGraph) structuralCold(hot map[int64]bool) map[int64]bool {
 	cold := map[int64]bool{}
 	for id, n := range g.nodes {
+		if n.State == "deleted" {
+			continue
+		}
 		if foldableKind(n.Kind) && !hot[id] {
 			cold[id] = true
 		}

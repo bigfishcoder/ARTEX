@@ -36,7 +36,7 @@ type Compactor struct {
 	prov     llm.Provider
 	model    string
 	params   coldParams
-	n, m     int           // minor / major thresholds (§7 N=20, M=8)
+	n, m     int           // n=单次最多折叠的块数(成本闸,非触发阈值); m=major 阈值(活跃 digest 数, §7 M=8)
 	cooldown time.Duration // min gap between compactions per task (§7 60s)
 	maxDur   time.Duration // hard cap on one background compaction
 
@@ -52,7 +52,7 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		prov:     prov,
 		model:    model,
 		params:   defaultColdParams(),
-		n:        20,
+		n:        4,
 		m:        8,
 		cooldown: 60 * time.Second,
 		maxDur:   5 * time.Minute,
@@ -69,12 +69,16 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 	if c == nil || c.prov == nil || ts == nil {
 		return
 	}
-	round, uncompressed, activeDigests, err := c.maintain(ts)
+	round, blocks, activeDigests, err := c.maintain(ts)
 	if err != nil {
 		log.Printf("[compaction] maintain exp=%d: %v", ts.ID(), err)
 		return
 	}
-	needMinor := uncompressed >= c.n
+	// 触发判据是【可折叠块数】,不是未覆盖冷节点数。用节点数当阈值(n=20/15)在小图上会
+	// 永久卡死:冷节点攒不满阈值 → 一次都不压 → 播报板「压缩」永远是空的。块已经按
+	// 连通性/共同父聚好了,只要存在一个 ≥K 的块就值得压;成本由 cooldown 和
+	// 单次块数上限(n)兜住。
+	needMinor := blocks > 0
 	needMajor := activeDigests >= c.m
 	if !needMinor && !needMajor {
 		return
@@ -103,9 +107,9 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 
 // maintain bumps round_no, recomputes hot/cold over the whole graph, and applies
 // the cold_since_round stamp/clear ops (§2.3). Returns the new round plus the
-// counts that drive the trigger: how many eligible-cold nodes are not yet covered
-// (minor) and how many active digests exist (major).
-func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed, activeDigests int, err error) {
+// counts that drive the trigger: how many foldable blocks the uncovered eligible-
+// cold set splits into (minor) and how many active digests exist (major).
+func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, blocks, activeDigests int, err error) {
 	round, err = ts.BumpRound()
 	if err != nil {
 		return
@@ -130,11 +134,13 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	if err != nil {
 		return
 	}
+	uncovered := make(map[int64]bool, len(elig))
 	for id := range elig {
 		if _, ok := covered[id]; !ok {
-			uncompressed++
+			uncovered[id] = true
 		}
 	}
+	blocks = len(g.group(uncovered, c.params))
 	ad, err := ts.ActiveDigests()
 	if err != nil {
 		return
@@ -177,6 +183,11 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	blocks := g.group(uncompressed, c.params)
 	if len(blocks) == 0 {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
+	}
+	// 成本闸:一次 run 最多折叠 n 块。剩下的下一轮再压(cooldown 60s),避免一轮里
+	// 连打十几次 LLM 把 5min 的 maxDur 用光、整批白跑。
+	if c.n > 0 && len(blocks) > c.n {
+		blocks = blocks[:c.n]
 	}
 	for _, b := range blocks {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
@@ -243,6 +254,12 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	}
 	if err := ts.SupersedeDigests(stale); err != nil {
 		log.Printf("[compaction] supersede exp=%d: %v", ts.ID(), err)
+	}
+	// 与 minor 同一个成本闸:一次 run 最多建 n 块。没建完的块其成员仍是未覆盖冷节点,
+	// 下一轮 minor 会接着压——不会丢,只是分两轮。不设闸的话回源重压一次可能连打
+	// 十几次 LLM,把 maxDur 用光。
+	if c.n > 0 && len(toCreate) > c.n {
+		toCreate = toCreate[:c.n]
 	}
 	for _, b := range toCreate {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))

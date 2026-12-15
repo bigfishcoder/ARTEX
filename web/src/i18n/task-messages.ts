@@ -16,6 +16,12 @@ export const taskMessages = {
   ],
   "taskWorkers.saved": ["Worker 并发已更新", "Worker concurrency updated"],
   "taskWorkers.saveFailed": ["Worker 并发更新失败：{{message}}", "Could not update Worker concurrency: {{message}}"],
+  // Worker 列表/会话头里的意图血缘标记：接续自哪个意图、经哪些事实、产出了什么。
+  "taskWorkers.continuesBadge": ["接 {{ids}}", "from {{ids}}"],
+  "taskWorkers.continuesFrom": ["接续自意图 {{ids}}", "Continues intent {{ids}}"],
+  "taskWorkers.continuesVia": ["经事实 {{facts}}", "via {{facts}}"],
+  "taskWorkers.yieldsBadge": ["产 {{ids}}", "yields {{ids}}"],
+  "taskWorkers.yieldsTitle": ["产出 {{ids}}", "Yields {{ids}}"],
   "taskFiles.tab": ["文件", "Files"],
   "taskFiles.tree": ["目录树", "Directory tree"],
   "taskFiles.recent": ["最近文件", "Recent files"],

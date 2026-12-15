@@ -1,0 +1,81 @@
+# ARTEX 桌面本机部署（独立实例 v2）
+#
+# 启动：docker compose -f docker-compose.desktop.yml up -d
+# 日志：docker compose -f docker-compose.desktop.yml logs -f artex-app
+# 停止：docker compose -f docker-compose.desktop.yml down
+# 销毁（含数据）：docker compose -f docker-compose.desktop.yml down -v
+#
+# 与桌面旧实例（ARTEX-original-version，容器 artex-desktop / artex-pg，端口 9787）
+# 完全隔离：独立容器名、独立网络、独立数据卷、独立端口 8789/8790。
+
+services:
+  artex-db:
+    image: postgres:16-alpine
+    container_name: artex-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-artex}
+      TZ: Asia/Shanghai
+    volumes:
+      - artex-pgdata-v2:/var/lib/postgresql/data
+    ports:
+      # 宿主机 5432 被本地 PG、5433 被旧实例占用，这里用 5434
+      - "127.0.0.1:5434:5432"
+    networks:
+      - artex-v2-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  artex-app:
+    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-v0.3.39}
+    container_name: artex-app
+    depends_on:
+      artex-db:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      ARTEX_TAG: ${ARTEX_TAG:-v0.3.39}
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@artex-db:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      # local：工具直接在容器内执行。Windows 的 Docker Desktop 没有 /dev/net/tun，
+      # artex-gateway（TUN 透明网关）与 docker 模式沙箱均不可用。
+      ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-local}
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY_ADDR:-}
+      HTTPS_PROXY: ${HTTP_PROXY_ADDR:-}
+      http_proxy: ${HTTP_PROXY_ADDR:-}
+      https_proxy: ${HTTP_PROXY_ADDR:-}
+      NO_PROXY: localhost,127.0.0.1,::1,artex-db,host.docker.internal
+      no_proxy: localhost,127.0.0.1,::1,artex-db,host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # 宿主机 8787/8788 被 pojun 占用、9787/9788 被旧实例占用，这里用 8789/8790
+      - "127.0.0.1:8789:8787"
+      - "127.0.0.1:8790:8788"
+    volumes:
+      - ./data:/app/data
+      - ./skills:/app/skills
+    networks:
+      - artex-v2-net
+    restart: unless-stopped
+
+networks:
+  artex-v2-net:
+    name: artex-v2-net
+    driver: bridge
+
+volumes:
+  artex-pgdata-v2:
+    name: artex-pgdata-v2

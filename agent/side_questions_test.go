@@ -59,7 +59,15 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			dir := t.TempDir()
-			file := filepath.Join(dir, "asset.txt")
+			// 夹具必须落在会话工作目录内：ChatAgent 会把内置文件工具收进
+			// <workDir>/sessions/<sessionID>（wrapLocalFileTools），放在 dir 根下
+			// 会被判 "outside task workspace"，Read 拿到的是错误文本而不是内容，
+			// 后面断言 "controlled-homepage-result" 就必然挂。
+			sessionDir := filepath.Join(dir, "sessions", "conv-987654")
+			if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(sessionDir, "asset.txt")
 			if err := os.WriteFile(file, []byte("controlled-homepage-result"), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -14,9 +14,23 @@ FROM debian:bookworm-slim
 ARG TARGETARCH
 # 主服务镜像只保留运行 ARTEX Go 控制面所需的最小基础依赖；
 # 渗透工具链与 Playwright/Chromium 已拆入独立沙箱镜像（Dockerfile.sandbox）。
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl tzdata \
-    && rm -rf /var/lib/apt/lists/*
+#
+# 构建期网络（可选，默认不启用，上游 CI 行为不变）：
+#   APT_PROXY   apt 走的 HTTP 代理，例如 http://host.docker.internal:7890
+#   APT_MIRROR  替换 deb.debian.org 的镜像域名，例如 mirrors.tuna.tsinghua.edu.cn
+# 国内/代理不稳时用 ./build-image.sh，它会自动探测并带上这两个参数。
+ARG APT_PROXY=""
+ARG APT_MIRROR=""
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|http://deb.debian.org|http://${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    http_proxy="${APT_PROXY}" https_proxy="${APT_PROXY}" \
+      apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update; \
+    http_proxy="${APT_PROXY}" https_proxy="${APT_PROXY}" \
+      apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+        ca-certificates curl tzdata; \
+    rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV TZ=Asia/Shanghai
 # 预编译好的对应架构二进制（dist/amd64/artex 或 dist/arm64/artex）

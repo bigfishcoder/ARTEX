@@ -3309,7 +3309,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, taskNodeDTOs(in))
+		dtos := taskNodeDTOs(in)
+		attachIntentLineage(t.Store, in, dtos)
+		writeJSON(w, 200, dtos)
 		return
 	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
@@ -3323,6 +3325,26 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Lineage is resolved per store (each task's edges live in its own exploration).
+	lineage := map[int64]IntentLineage{}
+	mergeLineage := func(store *db.ExplorationStore, nodes []*db.Node) {
+		if len(nodes) == 0 {
+			return
+		}
+		ids := make([]int64, 0, len(nodes))
+		for _, n := range nodes {
+			ids = append(ids, n.ID)
+		}
+		lin, lerr := intentLineageFor(store, ids)
+		if lerr != nil {
+			log.Printf("[intents] lineage task=%s ids=%d: %v", t.ID, len(ids), lerr)
+			return
+		}
+		for id, l := range lin {
+			lineage[id] = l
+		}
+	}
+	mergeLineage(t.Store, in)
 	sources, err := t.Store.DirectSourceStores()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -3334,6 +3356,7 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, sourceErr.Error())
 			return
 		}
+		mergeLineage(source.Store, items)
 		in = append(in, items...)
 		hasMore = hasMore || sourceMore
 	}
@@ -3342,7 +3365,14 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		in = in[:limit]
 		hasMore = true
 	}
-	writeJSON(w, 200, map[string]any{"items": taskNodeDTOs(in), "has_more": hasMore})
+	dtos := taskNodeDTOs(in)
+	for i, n := range in {
+		l := lineage[n.ID]
+		dtos[i].Parents = i64ss(l.Parents)
+		dtos[i].FromIntents = i64ss(l.FromIntents)
+		dtos[i].Yields = i64ss(l.Yields)
+	}
+	writeJSON(w, 200, map[string]any{"items": dtos, "has_more": hasMore})
 }
 
 func inheritedIntentResult(state string) bool {

@@ -210,7 +210,19 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			}
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d 由用户删除，意图内容是：%s、删除原因是：%s。该意图已删除（不再执行）；请据此重新规划。", ev.IntentID, sm, ev.Detail))
 		default: // "done"
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束，输出结论：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
+			// 终态必须写进触发词:exhausted/blocked 和 done 的处理方式完全不同(前者要续派/重派,
+			// 后者视为已覆盖)。只写"worker 结束"会把"差一步被预算掐断"读成"跑完了",规划者
+			// 得自己翻 recent_done 才看得出区别——它经常不翻,那条线就静默死了。
+			switch st := intentState(ts, ev.IntentID); st {
+			case "exhausted":
+				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 【预算耗尽被掐断】(exhausted，只写回部分结果，方向没探完)，收尾结论：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
+			case "blocked":
+				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 【故障中断】(blocked，基本没探成)，输出：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
+			case "stopped":
+				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 【被终止】(stopped)，输出：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
+			default:
+				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束，输出结论：%s", ev.IntentID, intentSummary(ts, ev.IntentID), workerOutput(ts, ev.IntentID)))
+			}
 			if fids := factIDsYielded(ts, ev.IntentID); fids != "" {
 				b.WriteString(fmt.Sprintf("；本意图新产生的事实 id：%s ", fids))
 			}
@@ -233,6 +245,15 @@ func factIDsYielded(ts *db.ExplorationStore, id int64) string {
 		parts[i] = fmt.Sprintf("#%d", fid)
 	}
 	return strings.Join(parts, "、")
+}
+
+// intentState reads an intent node's state (best-effort, "" on miss).
+func intentState(ts *db.ExplorationStore, id int64) string {
+	n, err := ts.GetNode(id)
+	if err != nil || n == nil {
+		return ""
+	}
+	return n.State
 }
 
 // intentSummary reads an intent node's one-line summary (best-effort, "?" on miss).

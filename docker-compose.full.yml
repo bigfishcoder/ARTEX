@@ -1,0 +1,204 @@
+# ARTEX 桌面本机「完整版」部署（沙箱隔离，无 TUN 网关）
+#
+# 与 docker-compose.desktop.yml 的区别：
+#   - 增加 docker-socket-proxy：收敛 Docker API 权限，只放行 artex-sbx-* 沙箱容器
+#   - artex 改为 ARTEX_SANDBOX_MODE=docker：子 Agent 的 Bash / 文件 / Playwright / nmap
+#     在独立沙箱容器内执行，而不是直接在 artex 容器里
+#   - 不启用 artex-gateway：TUN 透明网关需要 Linux 宿主机 /dev/net/tun，
+#     Windows 的 Docker Desktop 没有该设备。因此 ARTEX_SANDBOX_TRANSPARENT=false，
+#     沙箱流量走普通抓包代理而非全流量接管。
+#
+# 数据库沿用 artex-db（数据卷 artex-pgdata-v2），不新建库。
+#
+# 启动：docker compose -f docker-compose.full.yml up -d
+# 回退：docker compose -f docker-compose.full.yml down
+#       docker compose -f docker-compose.desktop.yml up -d
+# 日志：docker compose -f docker-compose.full.yml logs -f artex-app
+
+services:
+  artex-db:
+    image: postgres:16-alpine
+    container_name: artex-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-artex}
+      TZ: Asia/Shanghai
+    volumes:
+      - artex-pgdata-v2:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5434:5432"
+    networks:
+      - artex-v2-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # 收敛宿主机 Docker API 权限：仅放行沙箱容器管理所需接口，
+  # 强制非 root、无特权、禁用宿主机命名空间，且只允许操作 artex-sbx-* 容器。
+  # 不公布宿主机端口，也不接入 artex-sandbox 网络。
+  docker-socket-proxy:
+    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-v0.3.39}
+    container_name: artex-socket-proxy
+    entrypoint: ["/app/artex"]
+    command: ["docker-proxy"]
+    environment:
+      TZ: Asia/Shanghai
+      ARTEX_DOCKER_PROXY_LISTEN: ":2375"
+      ARTEX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:?请在 .env 设置 ARTEX_DOCKER_PROXY_TOKEN}
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR:?请在 .env 设置 ARTEX_HOST_DATA_DIR}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      artex-v2-net:
+        aliases:
+          - docker-socket-proxy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 -H \"X-Artex-Docker-Token: $${ARTEX_DOCKER_PROXY_TOKEN}\" http://127.0.0.1:2375/_ping >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+  artex-app:
+    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-v0.3.39}
+    container_name: artex-app
+    depends_on:
+      artex-db:
+        condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      ARTEX_TAG: ${ARTEX_TAG:-v0.3.39}
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@artex-db:5432/${POSTGRES_DB:-artex}?sslmode=disable
+
+      # ── 沙箱：docker 模式 ──
+      ARTEX_SANDBOX_MODE: docker
+      ARTEX_DOCKER_HOST: http://docker-socket-proxy:2375
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN}
+      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:v0.3.39}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      # Windows：宿主机路径必须用 Docker Desktop 的 Linux 视角写法
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR}
+      # auto：自动探测沙箱网桥网关，拼成 http://<gw>:8790
+      ARTEX_SANDBOX_PROXY_URL: auto
+      ARTEX_SANDBOX_MEMORY_MB: ${ARTEX_SANDBOX_MEMORY_MB:-2048}
+      ARTEX_SANDBOX_CPUS: ${ARTEX_SANDBOX_CPUS:-2}
+      ARTEX_SANDBOX_PIDS_LIMIT: ${ARTEX_SANDBOX_PIDS_LIMIT:-256}
+      ARTEX_SANDBOX_SHM_MB: ${ARTEX_SANDBOX_SHM_MB:-512}
+      ARTEX_SANDBOX_AUTO_STOP: ${ARTEX_SANDBOX_AUTO_STOP:-true}
+      ARTEX_SANDBOX_SESSION_IDLE_MIN: ${ARTEX_SANDBOX_SESSION_IDLE_MIN:-20}
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+      # TUN 透明网关在 Docker Desktop 下不可用（见文件末尾说明），关闭全流量接管
+      ARTEX_SANDBOX_TRANSPARENT: "false"
+      ARTEX_PROXY_BLOCK_PRIVATE: ${ARTEX_PROXY_BLOCK_PRIVATE:-false}
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+
+      # ── LLM ──
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+
+      # ── 出网代理 ──
+      HTTP_PROXY: ${HTTP_PROXY_ADDR:-}
+      HTTPS_PROXY: ${HTTP_PROXY_ADDR:-}
+      http_proxy: ${HTTP_PROXY_ADDR:-}
+      https_proxy: ${HTTP_PROXY_ADDR:-}
+      NO_PROXY: localhost,127.0.0.1,::1,artex-db,docker-socket-proxy,host.docker.internal
+      no_proxy: localhost,127.0.0.1,::1,artex-db,docker-socket-proxy,host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # 管理口只绑回环；抓包代理必须全接口绑定——Docker Desktop 不允许绑到网桥 IP，
+      # 而沙箱容器要经 172.30.0.1:8790 访问它。
+      - "127.0.0.1:8789:8787"
+      - "8790:8788"
+    volumes:
+      - ./data:/app/data
+      - ./skills:/app/skills
+    networks:
+      - artex-v2-net
+      - artex-sandbox
+    mem_limit: ${ARTEX_MEMORY_LIMIT:-4g}
+    memswap_limit: ${ARTEX_MEMORY_LIMIT:-4g}
+    pids_limit: ${ARTEX_PIDS_LIMIT:-512}
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # artex-gateway（TUN 全流量透明网关）已禁用，原因见文件末尾「为什么没有 gateway」。
+  # 如需在真正的 Linux 宿主机上启用，取消下面整段注释并设
+  # ARTEX_SANDBOX_TRANSPARENT=true，控制口/MITM 地址改回 127.0.0.1:8787 / 127.0.0.1:8788。
+  #
+  # artex-gateway:
+  #   image: ${ARTEX_GATEWAY_IMAGE:-ruoji6/artex-gateway}:${ARTEX_TAG:-v0.3.39}
+  #   container_name: artex-gateway
+  #   depends_on:
+  #     artex-app:
+  #       condition: service_started
+  #   network_mode: host
+  #   cap_add: [NET_ADMIN, NET_RAW]
+  #   devices: ["/dev/net/tun:/dev/net/tun"]
+  #   environment:
+  #     TZ: Asia/Shanghai
+  #     ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8789
+  #     ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8790
+  #     ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN}
+  #     ARTEX_GATEWAY_MODE: tun
+  #     ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+  #     ARTEX_SANDBOX_GATEWAY: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+  #     ARTEX_GATEWAY_APPLY_IPTABLES: "true"
+  #   ulimits:
+  #     nofile: {soft: 65536, hard: 65536}
+  #   mem_limit: 256m
+  #   pids_limit: 128
+  #   restart: unless-stopped
+  #
+  # 为什么没有 gateway：
+  #   Docker Desktop 的容器运行在 WSL2 Linux VM 内，该 VM 确实有 /dev/net/tun
+  #   （内核 6.18.58.1-microsoft-standard-WSL2，tun 模块已加载），gateway 也能启动、
+  #   TUN 设备也有收发。但它是 network_mode: host + CAP_NET_ADMIN，其 iptables 与
+  #   ip rule 直接写进 WSL2 VM 的默认网络命名空间——也就是所有容器共用的那个。
+  #   实测后果：gateway 注入的 `ip rule ... lookup 2/218` 让 VM 全局路由异常，
+  #   连 artex-app 自己访问宿主机代理都超时（HTTP/HTTPS 全断），沙箱侧 TUN 收到的包
+  #   转发到 MITM 后也无响应。官方只针对 Linux 宿主机设计，Windows 上无解。
+  #   替代方案：沙箱流量走显式抓包代理（172.30.0.1:8790），HTTP(S) 请求可录，
+  #   裸 TCP / UDP / DNS 录不到。
+  # ─────────────────────────────────────────────────────────────────────────
+
+networks:
+  artex-v2-net:
+    name: artex-v2-net
+    driver: bridge
+  artex-sandbox:
+    name: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+          gateway: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+    driver_opts:
+      # 关闭沙箱容器间互通，防止被反制的任务容器横向攻击其他任务容器
+      com.docker.network.bridge.enable_icc: "false"
+
+volumes:
+  artex-pgdata-v2:
+    name: artex-pgdata-v2
+    external: true

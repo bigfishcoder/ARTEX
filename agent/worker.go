@@ -326,19 +326,97 @@ func renderIntentTask(intent *db.Node) string {
 // must NOT widen the worker's job — it still does only its assigned intent. Its sole
 // purpose is letting the worker read context (existing facts/assets/hints)
 // so it avoids redundant work and doesn't re-derive what others already found.
-func renderWorkerGraphOverview(data map[string]any) string {
+//
+// The launch message is re-sent on every turn of a long session, so the inline
+// view is compacted (see compactWorkerOverview); fullJSON carries the same
+// snapshot uncut so the caller can park it in the worker's workspace.
+func renderWorkerGraphOverview(data map[string]any) (text, fullJSON string) {
 	// coverage 是给规划者判断「哪类测得少 / 要不要扩范围」的信号，与 worker「只做领到的
 	// 那条意图、别追未覆盖的点」的职责边界相悖 → 从 worker 视图里剔除。data 是本次 worker
 	// 专属的新 map，删键不影响 planner。
 	delete(data, "coverage")
-	b, err := json.Marshal(data)
+	full, err := json.Marshal(data)
 	if err != nil {
-		return "" // fall back silently: the worker just won't have the global context
+		return "", "" // fall back silently: the worker just won't have the global context
 	}
-	return "\n\n【全局探索态势（只读，帮你把自己这条意图放进大局看）】：\n" +
-		"下面是整个任务当前的探索概况。用途有两个：一是知道别人已发现什么，别重复；二是让你探自己这条意图时，能联想到它和全局的关系。\n" +
-		"**发散是好事**：探本意图时尽管深想、多联想。唯一的界线是——别真的动手去执行别的意图（那是别的 worker 的事，由规划者调度）。但凡你联想到有价值的线索（跨资产的联动、疑似另一条利用链的入口、全局层面的可疑点），**务必写进 fact 交规划者**——这是你重要的产出，不是可有可无。宁可多报一条让规划者判断，也别自己咽下去。\n" +
-		string(b)
+	compact, err := json.Marshal(compactWorkerOverview(data))
+	if err != nil {
+		return "", ""
+	}
+	return "\n\n" + overviewIntro + string(compact), string(full)
+}
+
+func workerOverviewWithArchive(overview, full string, ri RunInfo) string {
+	if full == "" {
+		return overview
+	}
+	if archive := archiveWriter(ri, "json"); archive != nil {
+		if path := archive(full); path != "" {
+			return overview + "\n\n（上面是压缩版态势；完整版已存至 " + path + "，需要细节时用 Read 查看。）"
+		}
+	}
+	return overview + "\n\n【完整态势快照】：\n" + full
+}
+
+// Per-field rune caps for the compacted worker overview. Long summaries were
+// the bulk of a 33-55k-char launch message that is re-sent every turn; ids,
+// states, counts and pointers are kept so nothing becomes unreachable.
+const (
+	workerOvIntentSummary = 100
+	workerOvFactSummary   = 100
+	workerOvDigestBody    = 300
+	workerOvGoalText      = 160
+	workerOvHintText      = 160
+)
+
+func truncateRunes(s string, cap int) string {
+	r := []rune(s)
+	if len(r) <= cap {
+		return s
+	}
+	return string(r[:cap]) + "…"
+}
+
+func trimOverviewItems(v any, field string, cap int) any {
+	items, ok := v.([]map[string]any)
+	if !ok {
+		return v
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		n := make(map[string]any, len(it))
+		for k, val := range it {
+			n[k] = val
+		}
+		if s, ok := n[field].(string); ok {
+			n[field] = truncateRunes(s, cap)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// compactWorkerOverview cuts the free-text fields of the situational snapshot
+// to short prefixes while keeping every id/state/count intact.
+func compactWorkerOverview(data map[string]any) map[string]any {
+	out := make(map[string]any, len(data))
+	for k, v := range data {
+		switch k {
+		case "open_intents", "running_intents", "recent_done_intents":
+			out[k] = trimOverviewItems(v, "summary", workerOvIntentSummary)
+		case "recent_facts", "finding_list":
+			out[k] = trimOverviewItems(v, "summary", workerOvFactSummary)
+		case "cold_digests":
+			out[k] = trimOverviewItems(v, "body", workerOvDigestBody)
+		case "goals":
+			out[k] = trimOverviewItems(v, "text", workerOvGoalText)
+		case "hints":
+			out[k] = trimOverviewItems(v, "text", workerOvHintText)
+		default:
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
@@ -403,11 +481,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, DisplayDir: displayRunDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
-	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
+	overview, overviewFull := renderWorkerGraphOverview(tsx.graphOverviewData())
+	overview = workerOverviewWithArchive(overview, overviewFull, RunInfoFrom(ctx))
 	proxyAddr := w.proxyAddr
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()

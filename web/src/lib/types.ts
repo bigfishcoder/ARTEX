@@ -467,6 +467,11 @@ export interface TaskNode {
   source_task_id?: string;
   inherited?: boolean;
   delete_reason?: string; // 意图假删除(state='deleted')时的删除原因
+  // 意图血缘（/exploration/intents 返回）：parents=上游节点 id，from_intents=产出这些
+  // 上游事实的意图 id（即本意图接续了谁），yields=本意图产出的事实/发现 id。
+  parents?: string[];
+  from_intents?: string[];
+  yields?: string[];
 }
 
 // 播报板一页:按创建顺序分页的节点 + 这一页涉及的边 + 边另一端的节点(refs,按 id 索引),
