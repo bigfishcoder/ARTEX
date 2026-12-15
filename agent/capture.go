@@ -94,12 +94,13 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			flush()
-			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
-			in := string(ev.ToolUse.Input)
-			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
-			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
+			name, input := intercept.UnwrapDeferredCall(ev.ToolUse.Name, ev.ToolUse.Input)
+			toolNames[ev.ToolUse.ID] = name
+			in := string(input)
+			lastTool.start(ev.ToolUse.ID, name, in)
+			auditTrace.Start(ev.ToolUse.ID, name, input)
+			rec(db.Activity{Kind: "tool_use", Tool: name, ToolUseID: ev.ToolUse.ID,
+				Summary: name + " " + firstLine(in, 200), Detail: in})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
