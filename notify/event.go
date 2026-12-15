@@ -16,7 +16,10 @@ type Snapshot struct {
 	Name      string  `json:"name"`
 	Severity  string  `json:"severity"`
 	Summary   string  `json:"summary"`
-	AssetIDs  []int64 `json:"asset_ids"`
+	// 利用价值：high 高 / medium 中 / low 低 / none 无（空=未评估）及可选说明。
+	ExploitValue     string  `json:"exploit_value,omitempty"`
+	ExploitValueNote string  `json:"exploit_value_note,omitempty"`
+	AssetIDs         []int64 `json:"asset_ids"`
 	// 仅 kind=finding_status_changed 时非空。
 	FromStatus string `json:"from_status,omitempty"`
 	ToStatus   string `json:"to_status,omitempty"`
@@ -29,6 +32,9 @@ type Item struct {
 	VulnClass string
 	Severity  string
 	Summary   string
+	// 利用价值（可选）：high 高 / medium 中 / low 低 / none 无；空=未评估。
+	ExploitValue     string
+	ExploitValueNote string
 	// Assets 是解析后的资产展示名（如域名/IP）。由 server 层填充——
 	// 本包不碰数据库，拿不到名字。
 	Assets []string

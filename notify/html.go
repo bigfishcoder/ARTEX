@@ -109,6 +109,13 @@ func htmlItem(it Item, full bool) string {
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
 		fmt.Fprintf(&b, `<div><b>类型</b>：%s</div>`, htmlEscape(it.VulnClass))
 	}
+	if ev := ExploitValueLabel(it.ExploitValue); ev != "" {
+		note := ""
+		if n := OneLine(it.ExploitValueNote, 80); n != "" {
+			note = " — " + htmlEscape(n)
+		}
+		fmt.Fprintf(&b, `<div><b>利用价值</b>：%s%s</div>`, htmlEscape(ev), note)
+	}
 	if a := assetLine(it.Assets, maxAssetsShown); a != "" {
 		fmt.Fprintf(&b, `<div><b>资产</b>：%s</div>`, htmlEscape(a))
 	}

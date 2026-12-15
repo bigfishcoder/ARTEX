@@ -35,4 +35,20 @@ export const findingMessages = {
   ],
   "findingDetail.reportPlaceholder": ["支持 Markdown 格式的详细漏洞报告…", "Detailed Markdown vulnerability report…"],
   "findingDetail.findingSaved": ["漏洞信息已更新", "Finding updated"],
+  "findingDetail.exploitValue": ["利用价值", "Exploit value"],
+  "findingDetail.exploitValueNote": ["利用价值说明", "Exploit value notes"],
+  "findingDetail.exploitValueEmpty": ["未评估", "Not assessed"],
+  "findingDetail.exploitValueNoteEmpty": ["暂无说明", "No notes"],
+  "findingDetail.exploitValueNotePlaceholder": [
+    "可选：利用前置条件、所需权限/交互、可得数据或权限等依据…",
+    "Optional: exploit preconditions, required privileges or interaction, and obtainable data or access…",
+  ],
+  "findingDetail.exploitValueNoteTooLong": [
+    "利用价值说明最多 {{max}} 个字符",
+    "Exploit value notes must be {{max}} characters or fewer",
+  ],
+  "findingDetail.exploitValueSaved": ["利用价值已更新", "Exploit value updated"],
+  "findings.exploitValueAll": ["全部利用价值", "All exploit values"],
+  "findings.filterByExploitValue": ["按{{v0}}利用价值筛选", "Filter by {{v0}} exploit value"],
+  "findings.exploitValueUnset": ["未评估", "Not assessed"],
 } as const;

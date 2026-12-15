@@ -39,6 +39,7 @@ import type {
   EgressBlacklistState,
   EgressReport,
   EvidenceBodyPreview,
+  ExploitValue,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
@@ -386,6 +387,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   const p = new URLSearchParams();
   if (q.severity && q.severity !== "all") p.set("severity", q.severity);
   if (q.status && q.status !== "all") p.set("status", q.status);
+  if (q.exploitValue && q.exploitValue !== "all") p.set("exploit_value", q.exploitValue);
   if (q.vulnclass && q.vulnclass !== "all") p.set("vulnclass", q.vulnclass);
   if (q.task && q.task !== "all") p.set("task_id", q.task);
   if (q.query?.trim()) p.set("q", q.query.trim());
@@ -1007,6 +1009,8 @@ export const api = {
             filters: {
               severity: filters.severity && filters.severity !== "all" ? filters.severity : undefined,
               status: filters.status && filters.status !== "all" ? filters.status : undefined,
+              exploit_value:
+                filters.exploitValue && filters.exploitValue !== "all" ? filters.exploitValue : undefined,
               vulnclass: filters.vulnclass && filters.vulnclass !== "all" ? filters.vulnclass : undefined,
               task_id: filters.task && filters.task !== "all" ? filters.task : undefined,
               q: filters.query || undefined,
@@ -1154,6 +1158,8 @@ export const api = {
       evidence?: string;
       report?: string;
       remark?: string;
+      exploit_value?: ExploitValue | "";
+      exploit_value_note?: string;
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // 删除漏洞:移除 findings 记录 + 来源探索节点(从发现列表/任务发现 Tab/探索图一并消失)。
@@ -1172,6 +1178,7 @@ export const api = {
       body.filters = {
         ...(f.severity && f.severity !== "all" ? { severity: f.severity } : {}),
         ...(f.status && f.status !== "all" ? { status: f.status } : {}),
+        ...(f.exploitValue && f.exploitValue !== "all" ? { exploit_value: f.exploitValue } : {}),
         ...(f.vulnclass && f.vulnclass !== "all" ? { vulnclass: f.vulnclass } : {}),
         ...(f.task && f.task !== "all" ? { task_id: f.task } : {}),
         ...(f.query?.trim() ? { q: f.query.trim() } : {}),

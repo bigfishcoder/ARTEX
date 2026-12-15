@@ -393,8 +393,10 @@ type FindingDTO struct {
 	Status               string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
 	Summary              string `json:"summary"`
 	Evidence             string `json:"evidence"`
-	Remark               string `json:"remark,omitempty"` // 人工备注
-	Report               string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
+	Remark               string `json:"remark,omitempty"`            // 人工备注
+	ExploitValue         string `json:"exploit_value,omitempty"`     // 利用价值: high | medium | low | none;空=未评估
+	ExploitValueNote     string `json:"exploit_value_note,omitempty"` // 利用价值说明
+	Report               string `json:"report,omitempty"`            // 详细报告(Markdown);仅详情接口返回,列表为空
 	ReportConversationID *int64 `json:"report_conversation_id,omitempty"`
 
 	IntentID        string            `json:"intent_id,omitempty"`
@@ -448,25 +450,29 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
-	Name      string          `json:"name"`
-	Severity  string          `json:"severity"`
-	Summary   string          `json:"summary"`
-	Evidence  json.RawMessage `json:"evidence"`
+	VulnClass        string          `json:"vulnclass"`
+	Name             string          `json:"name"`
+	Severity         string          `json:"severity"`
+	Summary          string          `json:"summary"`
+	Evidence         json.RawMessage `json:"evidence"`
+	ExploitValue     string          `json:"exploit_value"`
+	ExploitValueNote string          `json:"exploit_value_note"`
 }
 
 func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
 	d := FindingDTO{
-		ID:        i64s(n.ID),
-		VulnClass: p.VulnClass,
-		Name:      p.Name,
-		Severity:  p.Severity,
-		Status:    db.FindingPending,
-		Summary:   p.Summary,
-		Evidence:  rawString(p.Evidence),
-		TS:        rfc3339(n.CreatedAt),
+		ID:               i64s(n.ID),
+		VulnClass:        p.VulnClass,
+		Name:             p.Name,
+		Severity:         p.Severity,
+		Status:           db.FindingPending,
+		Summary:          p.Summary,
+		Evidence:         rawString(p.Evidence),
+		ExploitValue:     p.ExploitValue,
+		ExploitValueNote: p.ExploitValueNote,
+		TS:               rfc3339(n.CreatedAt),
 	}
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
@@ -495,6 +501,8 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
 			d.Remark = m.Remark
+			d.ExploitValue = m.ExploitValue
+			d.ExploitValueNote = m.ExploitValueNote
 			d.Evidence = m.Evidence
 			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
@@ -535,6 +543,8 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Summary:              f.Summary,
 		Evidence:             f.Evidence,
 		Remark:               f.Remark,
+		ExploitValue:         f.ExploitValue,
+		ExploitValueNote:     f.ExploitValueNote,
 		Report:               f.Report,
 		ReportConversationID: f.ReportConversationID,
 		TS:                   rfc3339(f.CreatedAt),

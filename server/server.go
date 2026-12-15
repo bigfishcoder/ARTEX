@@ -224,7 +224,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
-		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, false) }
+		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, true) }
 		agent.AlignmentEnabled = func() bool { return m.pg.GetBool(settingAlignmentEnabled, true) }
 		agent.PromptOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
@@ -2997,22 +2997,25 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status    *string `json:"status"`
-		Severity  *string `json:"severity"`
-		Name      *string `json:"name"`
-		VulnClass *string `json:"vulnclass"`
-		Summary   *string `json:"summary"`
-		Evidence  *string `json:"evidence"`
-		Report    *string `json:"report"`
-		Remark    *string `json:"remark"`
+		Status           *string `json:"status"`
+		Severity         *string `json:"severity"`
+		Name             *string `json:"name"`
+		VulnClass        *string `json:"vulnclass"`
+		Summary          *string `json:"summary"`
+		Evidence         *string `json:"evidence"`
+		Report           *string `json:"report"`
+		Remark           *string `json:"remark"`
+		ExploitValue     *string `json:"exploit_value"`
+		ExploitValueNote *string `json:"exploit_value_note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
 	if body.Status == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil &&
-		body.Summary == nil && body.Evidence == nil && body.Report == nil && body.Remark == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/summary/evidence/report/remark")
+		body.Summary == nil && body.Evidence == nil && body.Report == nil && body.Remark == nil &&
+		body.ExploitValue == nil && body.ExploitValueNote == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/summary/evidence/report/remark/exploit_value/exploit_value_note")
 		return
 	}
 	// Validate all fields before mutating so invalid input never leaves partial writes.
@@ -3024,11 +3027,23 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad severity: "+*body.Severity)
 		return
 	}
+	if body.ExploitValue != nil && !db.ValidExploitValue(*body.ExploitValue) {
+		writeErr(w, 400, "bad exploit_value: "+*body.ExploitValue)
+		return
+	}
 	var remark string
 	if body.Remark != nil {
 		remark = strings.TrimSpace(*body.Remark)
 		if utf8.RuneCountInString(remark) > db.MaxFindingRemarkRunes {
 			writeErr(w, 400, fmt.Sprintf("备注最多 %d 个字符", db.MaxFindingRemarkRunes))
+			return
+		}
+	}
+	var exploitValueNote string
+	if body.ExploitValueNote != nil {
+		exploitValueNote = strings.TrimSpace(*body.ExploitValueNote)
+		if utf8.RuneCountInString(exploitValueNote) > db.MaxFindingExploitValueNoteRunes {
+			writeErr(w, 400, fmt.Sprintf("利用价值说明最多 %d 个字符", db.MaxFindingExploitValueNoteRunes))
 			return
 		}
 	}
@@ -3134,6 +3149,28 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.ExploitValue != nil {
+		n, err := s.m.pg.SetFindingExploitValue(id, *body.ExploitValue)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
+	if body.ExploitValueNote != nil {
+		n, err := s.m.pg.SetFindingExploitValueNote(id, exploitValueNote)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -3186,14 +3223,15 @@ func (s *Server) deleteFindings(w http.ResponseWriter, r *http.Request) {
 		Scope   string            `json:"scope"`
 		IDs     []json.RawMessage `json:"ids"`
 		Filters *struct {
-			Severity   string `json:"severity"`
-			Status     string `json:"status"`
-			VulnClass  string `json:"vulnclass"`
-			TaskID     string `json:"task_id"`
-			Query      string `json:"q"`
-			From       string `json:"from"`
-			To         string `json:"to"`
-			AssetScope string `json:"asset_scope"`
+			Severity     string `json:"severity"`
+			Status       string `json:"status"`
+			ExploitValue string `json:"exploit_value"`
+			VulnClass    string `json:"vulnclass"`
+			TaskID       string `json:"task_id"`
+			Query        string `json:"q"`
+			From         string `json:"from"`
+			To           string `json:"to"`
+			AssetScope   string `json:"asset_scope"`
 		} `json:"filters"`
 	}
 	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
@@ -3263,14 +3301,15 @@ func (s *Server) deleteFindings(w http.ResponseWriter, r *http.Request) {
 	case "filtered":
 		if req.Filters != nil {
 			filter = db.FindingFilter{
-				Severity:   normFilter(req.Filters.Severity),
-				Status:     normFilter(req.Filters.Status),
-				VulnClass:  normFilter(req.Filters.VulnClass),
-				TaskID:     normFilter(req.Filters.TaskID),
-				Query:      req.Filters.Query,
-				From:       strings.TrimSpace(req.Filters.From),
-				To:         strings.TrimSpace(req.Filters.To),
-				AssetScope: strings.TrimSpace(req.Filters.AssetScope),
+				Severity:     normFilter(req.Filters.Severity),
+				Status:       normFilter(req.Filters.Status),
+				ExploitValue: normFilter(req.Filters.ExploitValue),
+				VulnClass:    normFilter(req.Filters.VulnClass),
+				TaskID:       normFilter(req.Filters.TaskID),
+				Query:        req.Filters.Query,
+				From:         strings.TrimSpace(req.Filters.From),
+				To:           strings.TrimSpace(req.Filters.To),
+				AssetScope:   strings.TrimSpace(req.Filters.AssetScope),
 			}
 		} else {
 			filter = findingFilterFromQuery(q)
@@ -4301,7 +4340,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"traffic_capture":                      s.m.TrafficEnabled(),
 		"browser_screenshot_enabled":           s.m.pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot),
 		"browser_screenshot_timestamp_enabled": s.m.pg.GetBool(settingScreenshotTimestamp, defaultScreenshotTimestamp),
-		"opsec_enabled":                        s.m.pg.GetBool(settingOpsecEnabled, false),
+		"opsec_enabled":                        s.m.pg.GetBool(settingOpsecEnabled, true),
 		"alignment_prompt_enabled":             s.m.pg.GetBool(settingAlignmentEnabled, true),
 		"agent_traffic_binding":                s.m.pg.GetBool(settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"task_intelligence_enabled":            s.m.pg.GetBool(db.SettingTaskIntelligence, db.DefaultTaskIntelligence),

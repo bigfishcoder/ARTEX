@@ -13,8 +13,52 @@ import (
 	"testing"
 	"time"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/sandbox"
 )
+
+func TestApplyBrowserIdentityArgs(t *testing.T) {
+	ua := httpidentity.BrowserUserAgent("linux")
+	script := "/workspace/.artex-identity/browser-identity.js"
+
+	got := applyBrowserIdentityArgs([]string{"--headless"}, ua, script)
+	want := []string{"--headless", "--user-agent", ua, "--init-script", script}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("applyBrowserIdentityArgs = %v, want %v", got, want)
+	}
+	if strings.Contains(strings.Join(got, " "), "HeadlessChrome") {
+		t.Fatalf("headless UA leaked: %v", got)
+	}
+	if again := applyBrowserIdentityArgs(got, ua, script); !reflect.DeepEqual(again, want) {
+		t.Fatalf("applyBrowserIdentityArgs not idempotent: %v", again)
+	}
+
+	custom := applyBrowserIdentityArgs([]string{"--user-agent", "Custom/1.0", "--init-script", "/a.js"}, ua, script)
+	wantCustom := []string{"--user-agent", "Custom/1.0", "--init-script", "/a.js", script}
+	if !reflect.DeepEqual(custom, wantCustom) {
+		t.Fatalf("existing flags not preserved: %v, want %v", custom, wantCustom)
+	}
+}
+
+func TestIsPlaywrightMCP(t *testing.T) {
+	cases := []struct {
+		server  string
+		command string
+		args    []string
+		want    bool
+	}{
+		{"browser", "npx", []string{"@playwright/mcp"}, true},
+		{"custom", "npx", []string{"-y", "@playwright/mcp@0.0.86"}, true},
+		{"custom", "/usr/local/bin/playwright-mcp", nil, true},
+		{"custom", "python3", []string{"-m", "other_mcp"}, false},
+		{"other", "npx", []string{"@modelcontextprotocol/server-filesystem"}, false},
+	}
+	for _, tc := range cases {
+		if got := isPlaywrightMCP(tc.server, tc.command, tc.args); got != tc.want {
+			t.Errorf("isPlaywrightMCP(%q, %q, %v) = %v, want %v", tc.server, tc.command, tc.args, got, tc.want)
+		}
+	}
+}
 
 func TestEnsureBrowserMCPArgs(t *testing.T) {
 	got := ensureBrowserMCPArgs([]string{"@playwright/mcp", "--headless"}, true)

@@ -47,6 +47,9 @@ const webhookDefaultTemplate = `{
       "vulnclass": {{json $it.VulnClass}},
       "severity": {{json $it.Severity}},
       "summary": {{json $it.Summary}},
+      "exploit_value": {{json $it.ExploitValue}},
+      "exploit_value_label": {{json $it.ExploitValueLabel}},
+      "exploit_value_note": {{json $it.ExploitValueNote}},
       "assets": {{json $it.Assets}},
       "detail_url": {{json $it.DetailURL}}
     }
@@ -66,16 +69,19 @@ type webhookTemplateData struct {
 }
 
 type webhookItem struct {
-	FindingID     int64
-	Name          string
-	VulnClass     string
-	Severity      string
-	SeverityLabel string
-	Summary       string
-	Assets        []string
-	DetailURL     string
-	FromStatus    string
-	ToStatus      string
+	FindingID         int64
+	Name              string
+	VulnClass         string
+	Severity          string
+	SeverityLabel     string
+	Summary           string
+	ExploitValue      string
+	ExploitValueLabel string
+	ExploitValueNote  string
+	Assets            []string
+	DetailURL         string
+	FromStatus        string
+	ToStatus          string
 	// StatusLabel 是状态变更的可读描述，如「待处理 → 已修复」；非状态变更时为空。
 	StatusLabel string
 }
@@ -207,13 +213,16 @@ func newWebhookTemplateData(m Message) webhookTemplateData {
 			FindingID:     it.FindingID,
 			Name:          it.Name,
 			VulnClass:     it.VulnClass,
-			Severity:      it.Severity,
-			SeverityLabel: SeverityLabel(it.Severity),
-			Summary:       it.Summary,
-			Assets:        append([]string{}, it.Assets...),
-			DetailURL:     it.DetailURL,
-			FromStatus:    it.FromStatus,
-			ToStatus:      it.ToStatus,
+			Severity:          it.Severity,
+			SeverityLabel:     SeverityLabel(it.Severity),
+			Summary:           it.Summary,
+			ExploitValue:      it.ExploitValue,
+			ExploitValueLabel: ExploitValueLabel(it.ExploitValue),
+			ExploitValueNote:  it.ExploitValueNote,
+			Assets:            append([]string{}, it.Assets...),
+			DetailURL:         it.DetailURL,
+			FromStatus:        it.FromStatus,
+			ToStatus:          it.ToStatus,
 		}
 		if it.IsStatusChange() {
 			wi.StatusLabel = StatusLabel(it.FromStatus) + " → " + StatusLabel(it.ToStatus)

@@ -738,3 +738,37 @@ func TestFindingRemarkAndManualEdit(t *testing.T) {
 		t.Fatalf("SetFindingRemark(-1): n=%d err=%v", n, err)
 	}
 }
+
+func TestExploitValueValidation(t *testing.T) {
+	for _, ok := range []string{"", "high", "medium", "low", "none"} {
+		if !ValidExploitValue(ok) {
+			t.Fatalf("ValidExploitValue(%q) = false", ok)
+		}
+	}
+	for _, bad := range []string{"critical", "HIGH", "unset", "高"} {
+		if ValidExploitValue(bad) {
+			t.Fatalf("ValidExploitValue(%q) = true", bad)
+		}
+	}
+	cases := map[string]string{
+		"":        "",
+		"  HIGH ": "high",
+		"高":       "high",
+		"中":       "medium",
+		"低":       "low",
+		"无":       "none",
+		"none":    "none",
+	}
+	for in, want := range cases {
+		got, ok := NormalizeExploitValue(in)
+		if !ok || got != want {
+			t.Fatalf("NormalizeExploitValue(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		}
+	}
+	if _, ok := NormalizeExploitValue("maybe"); ok {
+		t.Fatal("NormalizeExploitValue(maybe) should fail")
+	}
+	if sql, args := (FindingFilter{ExploitValue: "high"}).where(); !strings.Contains(sql, "exploit_value") || len(args) != 1 || args[0] != "high" {
+		t.Fatalf("FindingFilter.ExploitValue predicate = %q args=%v", sql, args)
+	}
+}

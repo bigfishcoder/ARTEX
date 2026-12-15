@@ -566,9 +566,12 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
 	return err
 }
 
+// ReopenIntentsByBlockedReason re-queues blocked intents carrying the given reason
+// (e.g. LLM quota outage). Reopened intents are raised to at least priority 5 so they
+// are not starved behind newer higher-priority intents in the frontier.
 func (s *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', blocked_reason=NULL, completed_at=NULL
+SET state='open', blocked_reason=NULL, completed_at=NULL, priority=GREATEST(priority, 5)
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2`, s.expID, reason)
 	if err != nil {
 		return 0, err

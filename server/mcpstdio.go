@@ -12,10 +12,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/llm"
@@ -137,6 +140,13 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 			return newSandboxStdioMCPClient(ctx, mgr, target, server, workDir, command, env, args...)
 		}
 	}
+	if isPlaywrightMCP(server, command, args) {
+		script, err := toolguard.HostBrowserIdentityScript()
+		if err != nil {
+			return nil, fmt.Errorf("browser identity script: %w", err)
+		}
+		args = applyBrowserIdentityArgs(args, httpidentity.BrowserUserAgent(runtime.GOOS), script)
+	}
 	cmd := exec.Command(command, args...)
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
@@ -192,6 +202,16 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 		}
 		releaseSlot = rel
 	}
+	if isPlaywrightMCP(server, command, args) {
+		script, berr := toolguard.SandboxBrowserIdentityScript(mgr.Config().LocalRootFor(target))
+		if berr != nil {
+			if releaseSlot != nil {
+				releaseSlot()
+			}
+			return nil, fmt.Errorf("browser identity script: %w", berr)
+		}
+		args = applyBrowserIdentityArgs(args, httpidentity.BrowserUserAgent("linux"), script)
+	}
 	containerWorkDir := sandbox.ContainerWorkDir
 	if strings.TrimSpace(workDir) != "" {
 		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), workDir)
@@ -231,6 +251,73 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 		return nil, err
 	}
 	return c, nil
+}
+
+// isPlaywrightMCP reports whether a stdio MCP launch is a Playwright browser
+// server (built-in "browser" or a renamed/self-configured Playwright entry).
+func isPlaywrightMCP(server, command string, args []string) bool {
+	if server == browserMCPName {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(command)))
+	if base == "playwright-mcp" || base == "playwright-mcp.exe" || base == "playwright-mcp.cmd" {
+		return true
+	}
+	for _, arg := range args {
+		if arg == "@playwright/mcp" || strings.HasPrefix(arg, "@playwright/mcp@") {
+			return true
+		}
+	}
+	return false
+}
+
+// applyBrowserIdentityArgs pins a desktop browser identity on the built-in
+// Playwright MCP. The browser stays headless (the container ships no X server),
+// but --user-agent replaces the HeadlessChrome UA and --init-script hides
+// navigator.webdriver. An explicit --user-agent configured by the operator is
+// preserved; the init script path is merged into an existing --init-script list
+// when present.
+func applyBrowserIdentityArgs(args []string, userAgent, initScript string) []string {
+	out := append([]string(nil), args...)
+	hasUA := false
+	for _, arg := range out {
+		if arg == "--user-agent" || strings.HasPrefix(arg, "--user-agent=") {
+			hasUA = true
+			break
+		}
+	}
+	if userAgent != "" && !hasUA {
+		out = append(out, "--user-agent", userAgent)
+	}
+	if initScript == "" {
+		return out
+	}
+	insertAt := -1
+	for i := 0; i < len(out); i++ {
+		arg := out[i]
+		if arg == "--init-script" {
+			j := i + 1
+			for j < len(out) && !strings.HasPrefix(out[j], "-") {
+				if out[j] == initScript {
+					return out
+				}
+				j++
+			}
+			insertAt = j
+			i = j - 1
+			continue
+		}
+		if arg == "--init-script="+initScript {
+			return out
+		}
+	}
+	if insertAt >= 0 {
+		out = append(out, "")
+		copy(out[insertAt+1:], out[insertAt:])
+		out[insertAt] = initScript
+		return out
+	}
+	return append(out, "--init-script", initScript)
 }
 
 // adaptSandboxMCPArgs rewrites loopback --proxy-server flags (such as

@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -645,6 +646,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Header == nil {
 		f.Request.Header = make(http.Header)
 	}
+	httpidentity.NormalizeProxyHeaders(f.Request.Header, f.Request.Method)
 	if _, present := f.Request.Header["User-Agent"]; !present {
 		f.Request.Header.Set("User-Agent", "")
 	}

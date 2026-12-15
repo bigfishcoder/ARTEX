@@ -19,10 +19,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -92,6 +94,21 @@ func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 	return out, nil
 }
 
+// clientInfo returns the neutral MCP client identity advertised during the
+// initialize handshake. Override with ARTEX_MCP_CLIENT_NAME /
+// ARTEX_MCP_CLIENT_VERSION when a server needs a specific client name.
+func clientInfo() map[string]any {
+	name := strings.TrimSpace(os.Getenv("ARTEX_MCP_CLIENT_NAME"))
+	if name == "" {
+		name = "mcp-http-client"
+	}
+	version := strings.TrimSpace(os.Getenv("ARTEX_MCP_CLIENT_VERSION"))
+	if version == "" {
+		version = "1.0"
+	}
+	return map[string]any{"name": name, "version": version}
+}
+
 // New connects to a remote MCP endpoint and performs the initialize handshake.
 // headers are sent on every request (Authorization, custom API keys, …).
 // When insecure is true, TLS certificate verification is skipped so servers that
@@ -136,6 +153,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		cancel()
 		return nil, err
 	}
+	httpidentity.Apply(req)
 	req.Header.Set("Accept", "text/event-stream")
 	for k, v := range cleanHeaders {
 		req.Header.Set(k, v)
@@ -247,7 +265,7 @@ func (c *Client) initialize(ctx context.Context) error {
 	if _, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "artex", "version": "0.2"},
+		"clientInfo":      clientInfo(),
 	}); err != nil {
 		return err
 	}
@@ -378,6 +396,7 @@ func (c *Client) Close() error {
 	if err != nil {
 		return nil
 	}
+	httpidentity.Apply(req)
 	req.Header.Set("Mcp-Session-Id", sid)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
@@ -428,6 +447,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if err != nil {
 		return nil, err
 	}
+	httpidentity.Apply(req)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	version := c.protocol
@@ -504,6 +524,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	if err != nil {
 		return nil, err
 	}
+	httpidentity.Apply(req)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	for k, v := range c.headers {

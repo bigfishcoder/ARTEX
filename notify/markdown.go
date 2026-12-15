@@ -189,6 +189,13 @@ func writeItem(b *strings.Builder, it Item, prefix string, single bool) {
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
 		fmt.Fprintf(b, "**类型**：%s\n", markdownText(it.VulnClass, 0))
 	}
+	if ev := ExploitValueLabel(it.ExploitValue); ev != "" {
+		line := fmt.Sprintf("**利用价值**：%s", markdownText(ev, 0))
+		if note := markdownText(it.ExploitValueNote, 80); note != "" {
+			line += " — " + note
+		}
+		b.WriteString(line + "\n")
+	}
 	if a := assetLine(it.Assets, maxAssetsShown); a != "" {
 		fmt.Fprintf(b, "**资产**：%s\n", markdownText(a, 0))
 	}

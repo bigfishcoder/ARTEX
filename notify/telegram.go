@@ -136,6 +136,12 @@ func telegramHTML(m Message) (string, int) {
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
 		b.WriteString("\n<b>类型</b>：" + telegramEscape(it.VulnClass))
 	}
+	if ev := ExploitValueLabel(it.ExploitValue); ev != "" {
+		b.WriteString("\n<b>利用价值</b>：" + telegramEscape(ev))
+		if note := OneLine(it.ExploitValueNote, 80); note != "" {
+			b.WriteString(" — " + telegramEscape(note))
+		}
+	}
 	if a := assetLine(it.Assets, maxAssetsShown); a != "" {
 		b.WriteString("\n<b>资产</b>：" + telegramEscape(a))
 	}

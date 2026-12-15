@@ -431,14 +431,16 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 		log.Printf("[notify] 解析资产名失败 finding=%d: %v", snap.FindingID, err)
 	}
 	item := notify.Item{
-		FindingID:  snap.FindingID,
-		Name:       snap.Name,
-		VulnClass:  snap.VulnClass,
-		Severity:   snap.Severity,
-		Summary:    snap.Summary,
-		Assets:     assets,
-		FromStatus: snap.FromStatus,
-		ToStatus:   snap.ToStatus,
+		FindingID:        snap.FindingID,
+		Name:             snap.Name,
+		VulnClass:        snap.VulnClass,
+		Severity:         snap.Severity,
+		Summary:          snap.Summary,
+		ExploitValue:     snap.ExploitValue,
+		ExploitValueNote: snap.ExploitValueNote,
+		Assets:           assets,
+		FromStatus:       snap.FromStatus,
+		ToStatus:         snap.ToStatus,
 	}
 	if baseURL != "" {
 		// 详情页路由见 web/src/app/(main)/function/findings/detail/page.tsx，

@@ -148,3 +148,19 @@ func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
 		}
 	}
 }
+
+func TestExploitValueLabel(t *testing.T) {
+	cases := map[string]string{
+		"":           "",
+		"high":       "高",
+		"medium":     "中",
+		"low":        "低",
+		"none":       "无",
+		"unexpected": "unexpected",
+	}
+	for in, want := range cases {
+		if got := ExploitValueLabel(in); got != want {
+			t.Fatalf("ExploitValueLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

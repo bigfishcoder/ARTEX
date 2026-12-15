@@ -46,3 +46,41 @@ func TestProxyPreservesUserAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyNormalizesAutomationIdentity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "curl/") {
+			t.Errorf("automation User-Agent leaked upstream: %q", r.UserAgent())
+		}
+		if r.Header.Get("Proxy-Connection") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Errorf("proxy headers leaked upstream: %v", r.Header)
+		}
+		if r.Header.Get("Accept-Language") == "" || r.Header.Get("Sec-Ch-Ua") == "" {
+			t.Errorf("missing browser headers after normalization: %v", r.Header)
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	flow := &mproxy.Flow{Request: &mproxy.Request{
+		Method: http.MethodGet,
+		URL:    u,
+		Header: http.Header{
+			"User-Agent":          {"curl/7.88.1"},
+			"Accept":              {"*/*"},
+			"Proxy-Connection":    {"Keep-Alive"},
+			"Proxy-Authorization": {"Basic eA=="},
+		},
+	}}
+	(&sink{}).Requestheaders(flow)
+	req, _ := http.NewRequest(http.MethodGet, server.URL, nil)
+	for key, values := range flow.Request.Header {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}

@@ -47,15 +47,18 @@ import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
-import type {
-  ActiveFindingRetest,
-  Finding,
-  FindingAssetNode,
-  FindingCaseListRow,
-  FindingGroup,
-  FindingStats,
-  FindingStatus,
-  Severity,
+import {
+  type ActiveFindingRetest,
+  EXPLOIT_VALUES,
+  type ExploitValue,
+  type Finding,
+  type FindingAssetNode,
+  type FindingCaseListRow,
+  type FindingGroup,
+  type FindingStats,
+  type FindingStatus,
+  MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES,
+  type Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -144,6 +147,7 @@ export default function FindingsPage() {
   const [view, setView] = React.useState<FindingView>("cases");
   const [severity, setSeverity] = React.useState<"all" | Severity>("all");
   const [status, setStatus] = React.useState<"all" | FindingStatus>("all");
+  const [exploitValue, setExploitValue] = React.useState<"all" | ExploitValue>("all");
   const [vulnclass, setVulnclass] = React.useState<string>("all");
   const [task, setTask] = React.useState<string>("all");
   const [sort, setSort] = React.useState<"severity" | "time">("severity");
@@ -178,6 +182,7 @@ export default function FindingsPage() {
   const filterFingerprint = JSON.stringify([
     severity,
     status,
+    exploitValue,
     vulnclass,
     task,
     sort,
@@ -222,6 +227,7 @@ export default function FindingsPage() {
           view?: unknown;
           severity?: unknown;
           status?: unknown;
+          exploitValue?: unknown;
           vulnclass?: unknown;
           task?: unknown;
           sort?: unknown;
@@ -232,6 +238,9 @@ export default function FindingsPage() {
         }
         if (parsed.status === "all" || FINDING_STATUSES.includes(parsed.status as FindingStatus)) {
           setStatus(parsed.status as "all" | FindingStatus);
+        }
+        if (parsed.exploitValue === "all" || EXPLOIT_VALUES.includes(parsed.exploitValue as ExploitValue)) {
+          setExploitValue(parsed.exploitValue as "all" | ExploitValue);
         }
         if (typeof parsed.vulnclass === "string" && parsed.vulnclass) setVulnclass(parsed.vulnclass);
         if (typeof parsed.task === "string" && parsed.task) setTask(parsed.task);
@@ -247,9 +256,9 @@ export default function FindingsPage() {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, vulnclass, task, sort }),
+      JSON.stringify({ view, severity, status, exploitValue, vulnclass, task, sort }),
     );
-  }, [preferencesHydrated, severity, sort, status, task, view, vulnclass]);
+  }, [preferencesHydrated, exploitValue, severity, sort, status, task, view, vulnclass]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search.trim()), 300);
@@ -322,6 +331,7 @@ export default function FindingsPage() {
   const hasActiveFilters =
     severity !== "all" ||
     status !== "all" ||
+    exploitValue !== "all" ||
     vulnclass !== "all" ||
     task !== "all" ||
     query !== "" ||
@@ -345,6 +355,7 @@ export default function FindingsPage() {
         filters: {
           severity,
           status,
+          exploitValue,
           vulnclass,
           task,
           query,
@@ -393,6 +404,7 @@ export default function FindingsPage() {
           pageSize: flatPageSize,
           severity,
           status,
+          exploitValue,
           vulnclass,
           task,
           query,
@@ -418,6 +430,7 @@ export default function FindingsPage() {
   }, [
     activeAssetScope,
     dateRange,
+    exploitValue,
     filterFingerprint,
     flatPage,
     flatPageSize,
@@ -437,7 +450,16 @@ export default function FindingsPage() {
     const request = ++assetTreeRequest.current;
     setAssetTree((current) => ({ ...current, loading: true }));
     try {
-      const result = await api.findingAssetTree({ severity, status, vulnclass, task, query, sort, ...dateRange });
+      const result = await api.findingAssetTree({
+        severity,
+        status,
+        exploitValue,
+        vulnclass,
+        task,
+        query,
+        sort,
+        ...dateRange,
+      });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       setAssetTree({
         nodes: result.nodes ?? [],
@@ -452,7 +474,7 @@ export default function FindingsPage() {
       setAssetTree((current) => ({ ...current, loading: false }));
       toast.error(liveUI("screen.4dfcf1b3cb8efc", { v0: (e as Error).message }));
     }
-  }, [dateRange, filterFingerprint, severity, status, vulnclass, task, query, sort, liveUI]);
+  }, [dateRange, exploitValue, filterFingerprint, severity, status, vulnclass, task, query, sort, liveUI]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -464,6 +486,7 @@ export default function FindingsPage() {
         pageSize,
         severity,
         status,
+        exploitValue,
         vulnclass,
         task,
         query,
@@ -477,7 +500,7 @@ export default function FindingsPage() {
     } catch {
       // Polling keeps the last successful snapshot visible.
     }
-  }, [dateRange, filterFingerprint, page, pageSize, severity, status, vulnclass, task, query, sort]);
+  }, [dateRange, exploitValue, filterFingerprint, page, pageSize, severity, status, vulnclass, task, query, sort]);
 
   const loadGroup = React.useCallback(
     async (key: string, groupPage: number, groupPageSize: number) => {
@@ -504,6 +527,7 @@ export default function FindingsPage() {
             pageSize: groupPageSize,
             severity,
             status,
+            exploitValue,
             vulnclass,
             task: key,
             query,
@@ -543,7 +567,7 @@ export default function FindingsPage() {
         }));
       }
     },
-    [dateRange, filterFingerprint, severity, status, vulnclass, query, sort],
+    [dateRange, exploitValue, filterFingerprint, severity, status, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -659,8 +683,17 @@ export default function FindingsPage() {
   }, [flat.loaded, flat.total, flatPage, flatPageSize]);
 
   const statsQuery = React.useMemo(
-    () => ({ severity, status, vulnclass, task, query, ...dateRange, assetScope: activeAssetScope ?? undefined }),
-    [severity, status, vulnclass, task, query, dateRange, activeAssetScope],
+    () => ({
+      severity,
+      status,
+      exploitValue,
+      vulnclass,
+      task,
+      query,
+      ...dateRange,
+      assetScope: activeAssetScope ?? undefined,
+    }),
+    [severity, status, exploitValue, vulnclass, task, query, dateRange, activeAssetScope],
   );
   const statsFingerprint = JSON.stringify(statsQuery);
   const activeStatsFingerprint = React.useRef(statsFingerprint);
@@ -747,7 +780,14 @@ export default function FindingsPage() {
         setEdit(null);
         return;
       }
-      setEdit({ name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity, remark: f.remark ?? "" });
+      setEdit({
+        name: f.name ?? "",
+        vulnclass: f.vulnclass,
+        severity: f.severity,
+        exploitValue: f.exploit_value ?? "",
+        exploitValueNote: f.exploit_value_note ?? "",
+        remark: f.remark ?? "",
+      });
       if (!f.finding_id || reports[key]) return;
       const fid = f.finding_id;
       setReports((r) => ({ ...r, [key]: { status: "loading", text: "" } }));
@@ -763,12 +803,21 @@ export default function FindingsPage() {
   const saveEdit = React.useCallback(
     async (f: Finding) => {
       if (!f.finding_id || !edit) return;
+      const exploitValueNote = edit.exploitValueNote.trim();
+      if (Array.from(exploitValueNote).length > MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES) {
+        toast.error(
+          liveUI("findingDetail.exploitValueNoteTooLong", { max: MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES }),
+        );
+        return;
+      }
       setSaving(true);
       try {
         const updated = await api.updateFinding(f.finding_id, {
           name: edit.name.trim(),
           vulnclass: edit.vulnclass.trim(),
           severity: edit.severity,
+          exploit_value: edit.exploitValue,
+          exploit_value_note: exploitValueNote,
           remark: edit.remark.trim(),
         });
         setFindings((cur) =>
@@ -779,6 +828,8 @@ export default function FindingsPage() {
                   name: updated.name,
                   vulnclass: updated.vulnclass,
                   severity: updated.severity,
+                  exploit_value: updated.exploit_value ?? "",
+                  exploit_value_note: updated.exploit_value_note ?? "",
                   remark: updated.remark,
                 }
               : x,
@@ -831,6 +882,7 @@ export default function FindingsPage() {
         filters: {
           severity,
           status,
+          exploitValue,
           vulnclass,
           task,
           query,
@@ -895,6 +947,7 @@ export default function FindingsPage() {
       const res = await api.autoMergeFindings({
         severity,
         status,
+        exploitValue,
         vulnclass,
         task,
         query,
@@ -1097,6 +1150,23 @@ export default function FindingsPage() {
             </SelectContent>
           </Select>
 
+          <div className="flex items-center gap-1">
+            <span className="shrink-0 text-xs text-muted-foreground">{ui("findingDetail.exploitValue")}</span>
+            <Select value={exploitValue} onValueChange={(v) => setExploitValue(v as "all" | ExploitValue)}>
+              <SelectTrigger size="sm" className="w-24 shrink-0">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("findings.exploitValueAll")}</SelectItem>
+                {EXPLOIT_VALUES.map((ev) => (
+                  <SelectItem key={ev} value={ev}>
+                    {statusMeta("exploitValue", ev, t).label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           <Select value={vulnclass} onValueChange={setVulnclass}>
             <SelectTrigger size="sm" className="w-40 shrink-0">
               <SelectValue placeholder={ui("screen.5600494fad709b")} />
@@ -1249,7 +1319,7 @@ export default function FindingsPage() {
         {view === "cases" && (
           <FindingCaseList
             onTotal={setCaseTotal}
-            query={{ severity, status, vulnclass, task, query, sort, ...dateRange }}
+            query={{ severity, status, exploitValue, vulnclass, task, query, sort, ...dateRange }}
             selectedIds={selectedIds}
             onSelect={toggleSelected}
             showReviewPanel={false}

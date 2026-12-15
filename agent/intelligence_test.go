@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/Autumn-27/artex/db"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) {
@@ -83,6 +85,118 @@ func TestIntelligenceGateRemovesTokenOverheadAndRejectsLiveWrites(t *testing.T) 
 	}
 }
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
+func TestIntelligenceUpdateToolGateAndCall(t *testing.T) {
+	oldEnabled, oldUpdate := IntelligenceEnabled, IntelligenceUpdate
+	oldResolve, oldAugment := ToolResolve, ToolAugment
+	defer func() {
+		IntelligenceEnabled, IntelligenceUpdate = oldEnabled, oldUpdate
+		ToolResolve, ToolAugment = oldResolve, oldAugment
+	}()
+	ToolResolve = nil
+	ToolAugment = nil
+	enabled := false
+	var gotTask, gotID int64
+	var gotStatus string
+	calls := 0
+	IntelligenceEnabled = func() bool { return enabled }
+	IntelligenceUpdate = func(_ context.Context, taskID, id int64, status string) error {
+		calls++
+		gotTask, gotID, gotStatus = taskID, id, status
+		return nil
+	}
+	ts := NewToolSet(nil, "qa")
+	ts.SetTaskID(42)
+	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 42, IntentID: 7})
+	tools, def, cleanup := AugmentTools(ctx, "worker", ts.WorkerTools())
+	cleanup()
+	if def.IntelligenceGuidance != "" {
+		t.Fatal("disabled prompt overhead")
+	}
+	for _, tool := range tools {
+		if tool.Name() == "update_intelligence" {
+			t.Fatal("disabled update tool exposed")
+		}
+	}
+	enabled = true
+	tools, def, cleanup = AugmentTools(ctx, "worker", ts.WorkerTools())
+	cleanup()
+	if def.IntelligenceGuidance == "" {
+		t.Fatal("missing guidance")
+	}
+	found := false
+	for _, tool := range tools {
+		if tool.Name() != "update_intelligence" {
+			continue
+		}
+		found = true
+		res, err := tool.Call(ctx, json.RawMessage(`{"id":7,"status":"in_progress"}`), nil)
+		if err != nil || res.IsError || calls != 1 || gotTask != 42 || gotID != 7 || gotStatus != "in_progress" {
+			t.Fatal("update failed", err, res.Flatten(), gotTask, gotID, gotStatus)
+		}
+		enabled = false
+		res, err = tool.Call(ctx, json.RawMessage(`{"id":7,"status":"in_progress"}`), nil)
+		if err != nil || !res.IsError || calls != 1 {
+			t.Fatal("live disable did not block update")
+		}
+	}
+	if !found {
+		t.Fatal("missing enabled update tool")
+	}
+	enabled = true
+	tools, def, cleanup = AugmentTools(context.Background(), "worker", NewToolSet(nil, "qa").WorkerTools())
+	cleanup()
+	if def.IntelligenceGuidance != "" {
+		t.Fatal("taskless guidance")
+	}
+	for _, tool := range tools {
+		if tool.Name() == "update_intelligence" {
+			t.Fatal("taskless update tool")
+		}
+	}
+}
+func TestIntelligenceUpdateStatusPersistsViaTool(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("intelligence update", "local fixtures", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	oldEnabled, oldUpdate := IntelligenceEnabled, IntelligenceUpdate
+	defer func() { IntelligenceEnabled, IntelligenceUpdate = oldEnabled, oldUpdate }()
+	IntelligenceEnabled = func() bool { return true }
+	IntelligenceUpdate = func(ctx context.Context, taskID, id int64, status string) error {
+		return d.UpdateIntelligenceStatus(ctx, taskID, id, status)
+	}
+	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: task.ID})
+	lead, err := d.RecordIntelligence(ctx, task.ID, 0, "qa", db.IntelligenceInput{Kind: "lead", Title: "update fixture", Content: "follow-up seed", Evidence: "local fixture", Confidence: "observed"})
+	if err != nil || lead.Status != "pending" {
+		t.Fatalf("seed lead: %+v %v", lead, err)
+	}
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "qa")
+	ts.SetTaskID(task.ID)
+	res, err := ts.updateIntelligence().Call(ctx, json.RawMessage(fmt.Sprintf(`{"id":%d,"status":"in_progress"}`, lead.ID)), nil)
+	if err != nil || res.IsError {
+		t.Fatal("update failed", err, res.Flatten())
+	}
+	got, err := d.GetIntelligence(ctx, lead.ID)
+	if err != nil || got.Status != "in_progress" {
+		t.Fatalf("status=%s err=%v, want in_progress", got.Status, err)
+	}
+	res, err = ts.updateIntelligence().Call(ctx, json.RawMessage(fmt.Sprintf(`{"id":%d,"status":"verified"}`, lead.ID)), nil)
+	if err != nil || !res.IsError {
+		t.Fatal("cross-kind status accepted", res.Flatten())
+	}
+	other := NewToolSet(d.Exploration(task.ExplorationID), "qa")
+	other.SetTaskID(task.ID + 1000)
+	res, err = other.updateIntelligence().Call(ctx, json.RawMessage(fmt.Sprintf(`{"id":%d,"status":"converted"}`, lead.ID)), nil)
+	if err != nil || !res.IsError {
+		t.Fatal("foreign task update accepted", res.Flatten())
+	}
+	if got, err = d.GetIntelligence(ctx, lead.ID); err != nil || got.Status != "in_progress" {
+		t.Fatalf("rejected update changed status: %s %v", got.Status, err)
+	}
+}
 func TestIntelligenceAssetAndFactWriteback(t *testing.T) {
 	d := testDB(t)
 	defer d.Close()

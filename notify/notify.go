@@ -59,6 +59,24 @@ func SeverityLabel(severity string) string {
 	}
 }
 
+// ExploitValueLabel 返回利用价值的中文分级名：None 空=未评估，未知原样回显。
+func ExploitValueLabel(value string) string {
+	switch value {
+	case "":
+		return ""
+	case "high":
+		return "高"
+	case "medium":
+		return "中"
+	case "low":
+		return "低"
+	case "none":
+		return "无"
+	default:
+		return value
+	}
+}
+
 // StatusLabel 把处置状态翻译成中文，用于状态变更消息。
 func StatusLabel(status string) string {
 	switch status {

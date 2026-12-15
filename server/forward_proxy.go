@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/httpidentity"
 	"golang.org/x/net/proxy"
 )
 
@@ -116,11 +117,7 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 		rr.URL.Host = r.Host
 	}
 	rr.RequestURI = ""
-	for k := range rr.Header {
-		if strings.EqualFold(k, "Proxy-Authorization") {
-			rr.Header.Del(k)
-		}
-	}
+	httpidentity.NormalizeProxyHeaders(rr.Header, rr.Method)
 	resp, err := tr.RoundTrip(rr)
 	if err != nil {
 		http.Error(w, "proxy unavailable", 502)

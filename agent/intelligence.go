@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -12,6 +13,7 @@ import (
 // Missing host/setting means off. Rechecked on every write for running sessions.
 var IntelligenceEnabled func() bool
 var IntelligenceRecord func(context.Context, int64, int64, string, db.IntelligenceInput) (int64, error)
+var IntelligenceUpdate func(context.Context, int64, int64, string) error
 var CredentialRecorded func()
 
 func intelligenceEnabled() bool { return IntelligenceEnabled != nil && IntelligenceEnabled() }
@@ -62,17 +64,61 @@ func (t *ToolSet) recordIntelligence() actool.CoreTool {
 		return actool.Text(fmt.Sprintf("intelligence recorded: %d", id)), nil
 	})
 }
+func (t *ToolSet) updateIntelligence() actool.CoreTool {
+	schema := obj(map[string]any{
+		"id": intp("情报 ID（record_intelligence 返回的数字 ID）"),
+		"status": map[string]any{
+			"type":        "string",
+			"enum":        []string{"in_progress", "converted", "dismissed", "pending", "verified", "invalid", "unverified", "confirmed", "suspected"},
+			"description": "目标状态，须与情报类型匹配：线索 pending/in_progress/dismissed/converted；凭据 unverified/verified/invalid；敏感数据 suspected/confirmed/dismissed。verified/confirmed 需要真实证据",
+		},
+	}, "id", "status")
+	return writeTool("update_intelligence", "更新已记录情报的状态，随实际进展维护（线索跟进中/已转化/已排除、凭据已验证/无效、敏感数据已确认）。只改状态，不改内容与证据；只能修改当前任务记录的情报，继承来的情报不可改。", schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		if !intelligenceEnabled() || IntelligenceUpdate == nil {
+			return actool.Errorf("任务情报自动记录已关闭"), nil
+		}
+		var in struct {
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return actool.Errorf("无效情报参数"), nil
+		}
+		in.Status = strings.TrimSpace(in.Status)
+		if in.ID <= 0 || in.Status == "" {
+			return actool.Errorf("id 与 status 不能为空"), nil
+		}
+		taskID := t.taskID
+		if taskID <= 0 {
+			taskID = RunInfoFrom(ctx).TaskID
+		}
+		if taskID <= 0 {
+			return actool.Errorf("任务情报需要当前任务上下文"), nil
+		}
+		if err := IntelligenceUpdate(ctx, taskID, in.ID, in.Status); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return actool.Text(fmt.Sprintf("intelligence %d status updated: %s", in.ID, in.Status)), nil
+	})
+}
 func intelligenceWorkflow(ctx context.Context, tools []actool.CoreTool) ([]actool.CoreTool, string) {
 	enabled := intelligenceEnabled() && RunInfoFrom(ctx).TaskID > 0
 	out := make([]actool.CoreTool, 0, len(tools))
 	hasRecord := false
 	hasFact := false
+	hasUpdate := false
 	for _, tool := range tools {
 		if tool.Name() == "record_intelligence" {
 			if !enabled {
 				continue
 			}
 			hasRecord = true
+		}
+		if tool.Name() == "update_intelligence" {
+			if !enabled {
+				continue
+			}
+			hasUpdate = true
 		}
 		if tool.Name() == "record_fact" {
 			raw, _ := json.Marshal(tool.InputSchema())
@@ -94,6 +140,9 @@ func intelligenceWorkflow(ctx context.Context, tools []actool.CoreTool) ([]actoo
 	guide := ""
 	if enabled && (hasRecord || hasFact) {
 		guide = "\n\n**任务情报记录已开启**：发现凭据、值得跟进的线索或真实敏感数据时立即结构化写回，不等用户追问；结束前检查遗漏。record_fact 可附 intelligence 数组一起写回，每条事实/批量 facts 的元素均支持；单独记录用 record_intelligence（若可用）。insert_assets.auth 已由后端自动登记，勿重复调用。只记录新增、有价值的信息，普通指纹/端口状态仍仅作 fact。title 禁止包含秘密原文；正文带实际内容和来源。凭据默认未验证，只有真实认证成功才标 verified；推断必须 inferred；敏感数据写类型、数量、少量样例、文件位置，勿粘整库。"
+	}
+	if enabled && hasUpdate {
+		guide += "\n\n**任务情报状态更新**：情报状态须随实际进展更新，不能一直停在默认状态。继续跟进某条线索时置 in_progress，线索转化为 finding/落地成果后置 converted，确认无价值时置 dismissed；凭据经真实认证验证后置 verified，验证失败置 invalid；敏感数据原值核实后置 confirmed。record_intelligence 返回的数字 id 即情报 ID，用 update_intelligence 改状态（仅限当前任务记录的情报）。"
 	}
 	return out, guide
 }

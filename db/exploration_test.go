@@ -294,3 +294,71 @@ func TestNodesPageQueryMatchesID(t *testing.T) {
 		t.Fatalf("non-existent id: total=%d nodes=%+v, want empty", total, nodes)
 	}
 }
+
+func TestReopenIntentRestoresDefaultPriority(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("test", "reopen restores default priority")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	es := d.Exploration(expID)
+
+	newBlocked := func(prio int, reason string) int64 {
+		id, err := es.AddIntent(map[string]any{"summary": "x"}, prio, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason != "" {
+			if err := es.SetIntentBlockedReason(id, reason); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := es.SetNodeState(id, "blocked"); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	wantOpen := func(id int64, wantPrio int) {
+		t.Helper()
+		n, err := es.GetNode(id)
+		if err != nil || n == nil {
+			t.Fatalf("node %d: %v", id, err)
+		}
+		if n.State != "open" || n.Priority != wantPrio {
+			t.Fatalf("node %d: state=%s priority=%d, want open/%d", id, n.State, n.Priority, wantPrio)
+		}
+	}
+
+	// ReopenIntent: stale 4 raised to 5, existing 8 preserved.
+	low := newBlocked(4, "")
+	if ok, err := es.ReopenIntent(low); err != nil || !ok {
+		t.Fatalf("reopen low: ok=%v err=%v", ok, err)
+	}
+	wantOpen(low, 5)
+	high := newBlocked(8, "")
+	if ok, err := es.ReopenIntent(high); err != nil || !ok {
+		t.Fatalf("reopen high: ok=%v err=%v", ok, err)
+	}
+	wantOpen(high, 8)
+
+	// ReopenBlockedIntents: low raised, high preserved.
+	bulkLow := newBlocked(2, "")
+	bulkHigh := newBlocked(7, "")
+	if n, err := es.ReopenBlockedIntents(); err != nil || n != 2 {
+		t.Fatalf("reopen blocked: n=%d err=%v", n, err)
+	}
+	wantOpen(bulkLow, 5)
+	wantOpen(bulkHigh, 7)
+
+	// ReopenIntentsByBlockedReason: reason-scoped reopen raises priority too.
+	quota := newBlocked(3, IntentBlockedLLMQuota)
+	if n, err := es.ReopenIntentsByBlockedReason(IntentBlockedLLMQuota); err != nil || n != 1 {
+		t.Fatalf("reopen by reason: n=%d err=%v", n, err)
+	}
+	wantOpen(quota, 5)
+}

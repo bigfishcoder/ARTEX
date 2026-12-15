@@ -185,6 +185,12 @@ func feishuItemLines(it Item) string {
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
 		out += fmt.Sprintf("\n**类型**：%s", markdownText(it.VulnClass, 0))
 	}
+	if ev := ExploitValueLabel(it.ExploitValue); ev != "" {
+		out += fmt.Sprintf("\n**利用价值**：%s", markdownText(ev, 0))
+		if note := markdownText(it.ExploitValueNote, 80); note != "" {
+			out += " — " + note
+		}
+	}
 	if a := assetLine(it.Assets, maxAssetsShown); a != "" {
 		out += fmt.Sprintf("\n**资产**：%s", markdownText(a, 0))
 	}

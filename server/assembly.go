@@ -246,6 +246,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		return item.ID, nil
 	}
+	agent.IntelligenceUpdate = func(ctx context.Context, taskID, id int64, status string) error {
+		if !pg.GetBool(db.SettingTaskIntelligence, db.DefaultTaskIntelligence) {
+			return fmt.Errorf("任务情报自动记录已关闭")
+		}
+		return pg.UpdateIntelligenceStatus(ctx, taskID, id, status)
+	}
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.

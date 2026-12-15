@@ -293,6 +293,12 @@ const statuses: Record<string, readonly (readonly [string, string, string])[]> =
     ["medium", "中危", "Medium"],
     ["low", "低危", "Low"],
   ],
+  exploitValue: [
+    ["high", "高", "High"],
+    ["medium", "中", "Medium"],
+    ["low", "低", "Low"],
+    ["none", "无", "None"],
+  ],
   finding: [
     ["pending", "待处理", "Pending"],
     ["in_progress", "处理中", "In progress"],

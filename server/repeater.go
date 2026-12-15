@@ -143,7 +143,8 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.URL = target.requestURL()
-	httpidentity.Apply(req)
+	var explicitUA string
+	hasExplicitUA := false
 	for key, value := range in.Headers {
 		name := strings.TrimSpace(key)
 		if name == "" {
@@ -159,7 +160,17 @@ func (s *Server) sendRepeater(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set("Host", strings.TrimSpace(value))
 			continue
 		}
+		if strings.EqualFold(name, "User-Agent") {
+			explicitUA = value
+			hasExplicitUA = true
+			continue
+		}
 		req.Header.Set(name, value)
+	}
+	if hasExplicitUA {
+		httpidentity.ApplyUserAgent(req, explicitUA)
+	} else {
+		httpidentity.Apply(req)
 	}
 
 	transport := s.repeaterTransport(useRecordingProxy, in.InsecureSkipVerify)

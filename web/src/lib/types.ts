@@ -7,6 +7,7 @@ export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 // Keep these limits aligned with db.MaxTaskRemarkRunes and db.MaxTaskWorkerCount.
 export const MAX_TASK_REMARK_RUNES = 2000;
 export const MAX_FINDING_REMARK_RUNES = 2000;
+export const MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES = 2000;
 export const MAX_TASK_WORKER_COUNT = 50;
 
 // Parse the optional worker-count input without silently changing invalid values.
@@ -519,6 +520,12 @@ export interface TaskConstraint {
 // ---- Findings ----
 export type Severity = "critical" | "high" | "medium" | "low";
 
+// 利用价值：漏洞对攻击者的价值（独立于严重等级），空串表示未评估。
+export const EXPLOIT_VALUES = ["high", "medium", "low", "none"] as const;
+export type ExploitValue = (typeof EXPLOIT_VALUES)[number];
+// Radix Select 不接受空字符串作为 item value，未评估用哨兵值表示（提交前映射回空串）。
+export const EXPLOIT_VALUE_UNSET = "__unset__";
+
 // 漏洞处置状态:待处理 / 处理中 / 已确认 / 已处理 / 已修复 / 误报 / 忽略 / 重复 / 风险接受。
 export type FindingStatus =
   | "pending"
@@ -553,6 +560,8 @@ export interface Finding {
   summary: string;
   evidence: string;
   remark?: string; // 人工备注
+  exploit_value?: ExploitValue | ""; // 利用价值；空/缺省 = 未评估
+  exploit_value_note?: string; // 利用价值说明
   report?: string; // 详细报告(Markdown);仅详情接口返回,列表为空
   report_conversation_id?: number;
   intent_id?: string;
@@ -630,6 +639,7 @@ export interface FindingQuery {
   pageSize: number;
   severity?: "all" | Severity;
   status?: "all" | FindingStatus;
+  exploitValue?: "all" | ExploitValue;
   vulnclass?: string;
   task?: string; // 任务 id;"all"/空 = 不按任务筛选
   query?: string;

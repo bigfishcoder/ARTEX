@@ -36,6 +36,8 @@ type DBFinding struct {
 	AssetIDs             []int64
 	Status               string
 	Remark               string // 人工备注
+	ExploitValue         string // 利用价值: high/medium/low/none;空=未评估
+	ExploitValueNote     string // 利用价值说明
 	Report               string // 详细报告(Markdown);仅 GetFinding 填充,列表查询不带
 	ReportConversationID *int64 `json:"report_conversation_id,omitempty"`
 	CreatedAt            time.Time
@@ -85,6 +87,47 @@ func ValidSeverity(s string) bool {
 // MaxFindingRemarkRunes is the maximum rune count allowed for a finding remark.
 const MaxFindingRemarkRunes = 2000
 
+// Finding exploit-value levels (findings.exploit_value). Empty string = 未评估.
+// The levels describe how valuable the finding is to an attacker, separate from
+// severity (which rates impact).
+const (
+	ExploitValueHigh   = "high"   // 高
+	ExploitValueMedium = "medium" // 中
+	ExploitValueLow    = "low"    // 低
+	ExploitValueNone   = "none"   // 无
+)
+
+// MaxFindingExploitValueNoteRunes is the maximum rune count allowed for the
+// optional exploit-value note.
+const MaxFindingExploitValueNoteRunes = 2000
+
+// ValidExploitValue reports whether s is a known exploit-value level or empty.
+func ValidExploitValue(s string) bool {
+	switch s {
+	case "", ExploitValueHigh, ExploitValueMedium, ExploitValueLow, ExploitValueNone:
+		return true
+	}
+	return false
+}
+
+// NormalizeExploitValue trims/lowercases an exploit-value input and maps common
+// Chinese labels to the code value. Empty stays empty. ok=false for unknown input.
+func NormalizeExploitValue(s string) (value string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return "", true
+	case "high", "高":
+		return ExploitValueHigh, true
+	case "medium", "中":
+		return ExploitValueMedium, true
+	case "low", "低":
+		return ExploitValueLow, true
+	case "none", "无":
+		return ExploitValueNone, true
+	}
+	return "", false
+}
+
 // AddFinding inserts a finding into the standalone findings table. taskID and
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
@@ -112,7 +155,8 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 // findingSelectCols is the column list (with task_description join) every finding
 // list query selects, so scanFinding stays in sync across callers.
 const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
-		f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.remark, ''), f.created_at,
+		f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.remark, ''),
+		COALESCE(f.exploit_value, ''), COALESCE(f.exploit_value_note, ''), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
@@ -127,7 +171,8 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.ExploitValue, &f.ExploitValueNote,
+			&f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -161,6 +206,7 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 type FindingFilter struct {
 	Severity      string // high | medium | low
 	Status        string // pending | false_positive | ignored | resolved
+	ExploitValue  string // high | medium | low | none
 	VulnClass     string
 	TaskID        string // 任务 id(字符串形式;空/非法 = 不按任务筛选)
 	Query         string // 名称/类型/摘要/证据/报告正文的模糊检索关键词
@@ -206,6 +252,7 @@ func (f FindingFilter) where() (string, []any) {
 	}
 	add("severity", f.Severity)
 	add("status", f.Status)
+	add("exploit_value", f.ExploitValue)
 	add("vulnclass", f.VulnClass)
 	if from := strings.TrimSpace(f.From); from != "" {
 		if parsed, err := time.Parse(time.RFC3339, from); err == nil {
@@ -255,8 +302,10 @@ func (f FindingFilter) where() (string, []any) {
 			f.summary ILIKE %s ESCAPE '\' OR
 			f.evidence ILIKE %s ESCAPE '\' OR
 			COALESCE(f.remark, '') ILIKE %s ESCAPE '\' OR
+			COALESCE(f.exploit_value, '') ILIKE %s ESCAPE '\' OR
+			COALESCE(f.exploit_value_note, '') ILIKE %s ESCAPE '\' OR
 			COALESCE(f.report, '') ILIKE %s ESCAPE '\'
-		)`, placeholder, placeholder, placeholder, placeholder, placeholder, placeholder))
+		)`, placeholder, placeholder, placeholder, placeholder, placeholder, placeholder, placeholder, placeholder))
 	}
 	if len(conds) == 0 {
 		return "", args
@@ -544,8 +593,8 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.ExploitValue, &f.ExploitValueNote,
+			&f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -711,8 +760,8 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &reportConv)
+		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.Remark, &f.ExploitValue, &f.ExploitValueNote,
+		&f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &reportConv)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1030,16 +1079,32 @@ func (d *DB) SetFindingRemark(id int64, remark string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// SetFindingExploitValue updates one finding's 利用价值 (+ node payload sync).
+func (d *DB) SetFindingExploitValue(id int64, value string) (int64, error) {
+	return d.setFindingCol(id, "exploit_value", "exploit_value", value)
+}
+
+// SetFindingExploitValueNote updates one finding's 利用价值说明 (+ node payload sync).
+func (d *DB) SetFindingExploitValueNote(id int64, note string) (int64, error) {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > MaxFindingExploitValueNoteRunes {
+		return 0, fmt.Errorf("利用价值说明最多 %d 个字符", MaxFindingExploitValueNoteRunes)
+	}
+	return d.setFindingCol(id, "exploit_value_note", "exploit_value_note", note)
+}
+
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the
 // per-task view grafts onto its exploration-node findings.
 type FindingMeta struct {
 	TrafficCount int
 
-	ID       int64
-	Status   string
-	Remark   string
-	Evidence string
-	AssetIDs []int64
+	ID               int64
+	Status           string
+	Remark           string
+	ExploitValue     string
+	ExploitValueNote string
+	Evidence         string
+	AssetIDs         []int64
 }
 
 // FindingMetaByNodeID maps a task's finding node ids to their standalone-row
@@ -1057,7 +1122,9 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), COALESCE(remark,''), COALESCE(evidence,''), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), COALESCE(remark,''),
+		COALESCE(exploit_value,''), COALESCE(exploit_value_note,''), COALESCE(evidence,''), asset_ids,
+		(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
@@ -1067,7 +1134,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &m.Remark, &m.Evidence, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &m.Remark, &m.ExploitValue, &m.ExploitValueNote, &m.Evidence, &aidsJSON, &m.TrafficCount); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)

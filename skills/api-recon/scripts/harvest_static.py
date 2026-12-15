@@ -16,7 +16,7 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, secrets, json, argparse, urllib.request, urllib.parse
+import sys, os, re, ssl, gzip, secrets, json, argparse, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
@@ -57,14 +57,56 @@ def user_agent(value=None):
     return secrets.choice(USER_AGENTS)
 
 
+def _browser_headers(ua, method="GET"):
+    """Return browser-consistent headers for the selected UA (empty UA => {})."""
+    if not ua:
+        return {}
+    headers = {
+        "User-Agent": ua,
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate",
+    }
+    if "Chrome/" in ua:
+        major = ua.split("Chrome/", 1)[1].split(".", 1)[0]
+        brand = f'"Chromium";v="{major}", "Google Chrome";v="{major}", "Not_A Brand";v="24"'
+        if "Edg/" in ua:
+            brand = f'"Chromium";v="{major}", "Microsoft Edge";v="{major}", "Not_A Brand";v="24"'
+        platform = "Windows" if "Windows NT" in ua else ("macOS" if "Macintosh" in ua else "Linux")
+        headers["sec-ch-ua"] = brand
+        headers["sec-ch-ua-mobile"] = "?0"
+        headers["sec-ch-ua-platform"] = f'"{platform}"'
+    if method in ("GET", "HEAD"):
+        if "Chrome/" in ua:
+            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+        else:
+            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        headers.update({
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+        })
+    else:
+        headers.update({
+            "Accept": "*/*",
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
+        })
+    return headers
+
+
 def fetch(url, binary=False, user_agent_value=None):
     try:
         ua = user_agent(user_agent_value)
-        req = urllib.request.Request(url, headers={"User-Agent": ua} if ua else {})
+        req = urllib.request.Request(url, headers=_browser_headers(ua))
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=CTX))
         opener.addheaders = []  # Do not reintroduce Python-urllib's default UA.
         with opener.open(req, timeout=25) as r:
             data = r.read()
+            if r.headers.get("Content-Encoding", "").lower() == "gzip":
+                data = gzip.decompress(data)
             return (data if binary else data.decode("utf-8", "ignore")), r.status
     except Exception as e:
         code = getattr(e, "code", 0)

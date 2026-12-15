@@ -17,14 +17,15 @@ import (
 )
 
 type findingCaseFilters struct {
-	Severity   string `json:"severity"`
-	Status     string `json:"status"`
-	VulnClass  string `json:"vulnclass"`
-	TaskID     string `json:"task_id"`
-	Query      string `json:"q"`
-	From       string `json:"from"`
-	To         string `json:"to"`
-	AssetScope string `json:"asset_scope"`
+	Severity     string `json:"severity"`
+	Status       string `json:"status"`
+	ExploitValue string `json:"exploit_value"`
+	VulnClass    string `json:"vulnclass"`
+	TaskID       string `json:"task_id"`
+	Query        string `json:"q"`
+	From         string `json:"from"`
+	To           string `json:"to"`
+	AssetScope   string `json:"asset_scope"`
 }
 
 type findingCaseRequest struct {
@@ -503,14 +504,15 @@ func (s *Server) reviewFindingCases(w http.ResponseWriter, r *http.Request) {
 		var filter db.FindingFilter
 		if a.Filters != nil {
 			filter = db.FindingFilter{
-				Severity:   normFilter(a.Filters.Severity),
-				Status:     normFilter(a.Filters.Status),
-				VulnClass:  normFilter(a.Filters.VulnClass),
-				TaskID:     normFilter(a.Filters.TaskID),
-				Query:      a.Filters.Query,
-				From:       strings.TrimSpace(a.Filters.From),
-				To:         strings.TrimSpace(a.Filters.To),
-				AssetScope: strings.TrimSpace(a.Filters.AssetScope),
+				Severity:     normFilter(a.Filters.Severity),
+				Status:       normFilter(a.Filters.Status),
+				ExploitValue: normFilter(a.Filters.ExploitValue),
+				VulnClass:    normFilter(a.Filters.VulnClass),
+				TaskID:       normFilter(a.Filters.TaskID),
+				Query:        a.Filters.Query,
+				From:         strings.TrimSpace(a.Filters.From),
+				To:           strings.TrimSpace(a.Filters.To),
+				AssetScope:   strings.TrimSpace(a.Filters.AssetScope),
 			}
 		} else {
 			filter = findingFilterFromQuery(r.URL.Query())

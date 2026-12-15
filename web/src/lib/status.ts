@@ -71,6 +71,22 @@ export const SEVERITY_FILTER_OPTIONS = [
   ["low", severity.low.label],
 ] as const;
 
+// 利用价值：独立于严重等级，描述漏洞对攻击者的价值。
+const exploitValue: Record<string, StatusMeta> = {
+  high: { label: "高", tone: "red" },
+  medium: { label: "中", tone: "amber" },
+  low: { label: "低", tone: "slate" },
+  none: { label: "无", tone: "neutral" },
+};
+
+export const EXPLOIT_VALUE_FILTER_OPTIONS = [
+  ["all", "全部"],
+  ["high", exploitValue.high.label],
+  ["medium", exploitValue.medium.label],
+  ["low", exploitValue.low.label],
+  ["none", exploitValue.none.label],
+] as const;
+
 const finding: Record<string, StatusMeta> = {
   pending: { label: "待处理", tone: "amber" },
   in_progress: { label: "处理中", tone: "blue" },
@@ -129,6 +145,7 @@ const maps = {
   intent,
   task,
   severity,
+  exploitValue,
   finding,
   engine,
   goal,

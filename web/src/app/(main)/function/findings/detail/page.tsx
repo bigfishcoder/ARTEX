@@ -37,7 +37,15 @@ import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
-import { type Finding, type FindingStatus, MAX_FINDING_REMARK_RUNES, type Severity } from "@/lib/types";
+import {
+  EXPLOIT_VALUE_UNSET,
+  EXPLOIT_VALUES,
+  type ExploitValue,
+  type Finding,
+  type FindingStatus,
+  MAX_FINDING_REMARK_RUNES,
+  type Severity,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { FindingEditDialog } from "./finding-edit-dialog";
@@ -149,6 +157,23 @@ function FindingDetailInner() {
       }
     },
     [finding, id, t, liveUI],
+  );
+
+  const changeExploitValue = React.useCallback(
+    async (next: ExploitValue | "") => {
+      if (!finding || finding.inherited || next === (finding.exploit_value ?? "")) return;
+      const prev = finding.exploit_value ?? "";
+      setFinding({ ...finding, exploit_value: next });
+      try {
+        const updated = await api.updateFinding(id, { exploit_value: next });
+        setFinding(updated);
+        toast.success(liveUI("findingDetail.exploitValueSaved"));
+      } catch (e) {
+        setFinding((cur) => (cur ? { ...cur, exploit_value: prev } : cur));
+        toast.error(liveUI("screen.4f2e8a8d4cb328") + (e as Error).message);
+      }
+    },
+    [finding, id, liveUI],
   );
 
   const generateReport = React.useCallback(async () => {
@@ -419,6 +444,60 @@ function FindingDetailInner() {
                             </SelectGroup>
                           </SelectContent>
                         </Select>
+                      )}
+                    </FieldRow>
+
+                    {/* 利用价值 */}
+                    <FieldRow label={ui("findingDetail.exploitValue")}>
+                      {finding.inherited ? (
+                        finding.exploit_value ? (
+                          <StatusBadge domain="exploitValue" value={finding.exploit_value} dot />
+                        ) : (
+                          <span className="text-muted-foreground">{ui("findingDetail.exploitValueEmpty")}</span>
+                        )
+                      ) : (
+                        <Select
+                          value={finding.exploit_value || EXPLOIT_VALUE_UNSET}
+                          onValueChange={(v) =>
+                            void changeExploitValue(v === EXPLOIT_VALUE_UNSET ? "" : (v as ExploitValue))
+                          }
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0"
+                          >
+                            {finding.exploit_value ? (
+                              <StatusBadge domain="exploitValue" value={finding.exploit_value} dot />
+                            ) : (
+                              <span className="text-sm text-muted-foreground">
+                                {ui("findingDetail.exploitValueEmpty")}
+                              </span>
+                            )}
+                          </SelectTrigger>
+                          <SelectContent position="popper" align="end">
+                            <SelectGroup>
+                              <SelectItem value={EXPLOIT_VALUE_UNSET}>
+                                {ui("findingDetail.exploitValueEmpty")}
+                              </SelectItem>
+                              {EXPLOIT_VALUES.map((ev) => (
+                                <SelectItem key={ev} value={ev}>
+                                  {statusMeta("exploitValue", ev, t).label}
+                                </SelectItem>
+                              ))}
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </FieldRow>
+
+                    {/* 利用价值说明 */}
+                    <FieldRow label={ui("findingDetail.exploitValueNote")}>
+                      {finding.exploit_value_note ? (
+                        <p className="max-w-[18rem] whitespace-pre-wrap break-words text-sm">
+                          {finding.exploit_value_note}
+                        </p>
+                      ) : (
+                        <span className="text-muted-foreground">{ui("findingDetail.exploitValueNoteEmpty")}</span>
                       )}
                     </FieldRow>
 

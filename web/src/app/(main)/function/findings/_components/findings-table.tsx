@@ -42,17 +42,21 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { statusMeta } from "@/lib/status";
-import type {
-  ActiveFindingRetest,
-  Finding,
-  FindingAsset,
-  FindingCaseListRow,
-  FindingStatus,
-  Severity,
+import {
+  EXPLOIT_VALUE_UNSET,
+  type ActiveFindingRetest,
+  type ExploitValue,
+  type Finding,
+  type FindingAsset,
+  type FindingCaseListRow,
+  type FindingStatus,
+  type Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
+
+export const EXPLOIT_VALUES: ExploitValue[] = ["high", "medium", "low", "none"];
 
 export const FINDING_STATUSES: FindingStatus[] = [
   "pending",
@@ -68,11 +72,13 @@ export const FINDING_STATUSES: FindingStatus[] = [
 
 export const UNASSIGNED_TASK = "__unassigned__";
 
-// 行内编辑缓冲:当前展开行的名称/类别/严重等级/备注。
+// 行内编辑缓冲:当前展开行的名称/类别/严重等级/利用价值/备注。
 export interface FindingEdit {
   name: string;
   vulnclass: string;
   severity: Severity;
+  exploitValue: ExploitValue | "";
+  exploitValueNote: string;
   remark: string;
 }
 
@@ -105,7 +111,7 @@ export function fmtTime(ts: string, ui: UITranslate) {
   });
 }
 
-const COLUMN_COUNT = 9;
+const COLUMN_COUNT = 10;
 
 interface FindingsTableProps {
   items: Finding[];
@@ -201,6 +207,7 @@ export function FindingsTable({
           <col className="w-8" />
           <col className="w-8" />
           <col className="w-20" />
+          <col className="w-24" />
           <col />
           <col className="w-44" />
           <col className="w-28" />
@@ -221,6 +228,7 @@ export function FindingsTable({
             </TableHead>
             <TableHead className="w-8" />
             <TableHead className="w-20">{ui("screen.367839ef9f8c2f")}</TableHead>
+            <TableHead className="w-24">{ui("findingDetail.exploitValue")}</TableHead>
             <TableHead>{ui("screen.f9d4d157ae40c7")}</TableHead>
             <TableHead className="w-44">{ui("screen.5f45bb826b168f")}</TableHead>
             <TableHead className="w-28">{ui("screen.6320b4a8722a85")}</TableHead>
@@ -271,6 +279,15 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell>
                   <StatusBadge domain="severity" value={f.severity} dot />
+                </TableCell>
+                <TableCell>
+                  {f.exploit_value ? (
+                    <span title={f.exploit_value_note || undefined} className="inline-flex">
+                      <StatusBadge domain="exploitValue" value={f.exploit_value} dot />
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">—</span>
+                  )}
                 </TableCell>
                 <TableCell className="max-w-md">
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -446,6 +463,45 @@ export function FindingsTable({
                               </SelectContent>
                             </Select>
                           </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">
+                              {ui("findingDetail.exploitValue")}
+                            </Label>
+                            <Select
+                              value={edit.exploitValue || EXPLOIT_VALUE_UNSET}
+                              onValueChange={(v) =>
+                                onEditChange((s) =>
+                                  s ? { ...s, exploitValue: v === EXPLOIT_VALUE_UNSET ? "" : (v as ExploitValue) } : s,
+                                )
+                              }
+                            >
+                              <SelectTrigger size="sm" className="w-24">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={EXPLOIT_VALUE_UNSET}>
+                                  {ui("findingDetail.exploitValueEmpty")}
+                                </SelectItem>
+                                {EXPLOIT_VALUES.map((ev) => (
+                                  <SelectItem key={ev} value={ev}>
+                                    {statusMeta("exploitValue", ev, t).label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
+                            <Label className="text-xs text-muted-foreground">
+                              {ui("findingDetail.exploitValueNote")}
+                            </Label>
+                            <Input
+                              value={edit.exploitValueNote}
+                              onChange={(e) =>
+                                onEditChange((s) => (s ? { ...s, exploitValueNote: e.target.value } : s))
+                              }
+                              placeholder={ui("findingDetail.exploitValueNotePlaceholder")}
+                            />
+                          </div>
                           <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
                             <Label className="text-xs text-muted-foreground">{ui("findingDetail.remark")}</Label>
                             <Input
@@ -603,6 +659,9 @@ function FindingFolderTableRows({
         </TableCell>
         <TableCell>
           <FindingSeverityCounts counts={group} />
+        </TableCell>
+        <TableCell>
+          <span className="text-muted-foreground">—</span>
         </TableCell>
         <TableCell>
           <div className="flex min-w-0 items-start gap-2">

@@ -369,6 +369,9 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code 为空"), nil
 	}
+	if err := toolguard.CheckCommandIdentity(spec.Code); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	workDir := s.m.dir
 	var sessionEnv []string
 	if tc != nil {
@@ -426,6 +429,9 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	c := exec.Command(interp, tmp)
 	c.Dir = workDir
 	extraEnv := toolguard.EnsureTempEnv(workDir, sessionEnv)
+	if idEnv, ierr := toolguard.HostIdentityEnv(); ierr == nil && len(idEnv) > 0 {
+		extraEnv = toolguard.MergeIdentityEnv(extraEnv, idEnv, string(os.PathListSeparator))
+	}
 	for k, v := range params { // 标量参数镜像成 TOOL_<NAME>
 		if sv, ok := scalarStr(v); ok {
 			extraEnv = append(extraEnv, "TOOL_"+strings.ToUpper(k)+"="+sv)
@@ -489,6 +495,9 @@ func execPythonSandbox(ctx context.Context, mgr *sandbox.Manager, key, code stri
 			env = append(env, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}
 	}
+	if idEnv, ierr := toolguard.SandboxIdentityEnv(hostRoot); ierr == nil && len(idEnv) > 0 {
+		env = toolguard.MergeIdentityEnv(env, idEnv, ":")
+	}
 	pj, _ := json.Marshal(params)
 	containerWorkDir := sandbox.HostToContainerPath(hostRoot, workDir)
 	containerScript := sandbox.HostToContainerPath(hostRoot, tmp)
@@ -538,9 +547,20 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if err != nil {
 		return actool.Errorf(maskSecrets(err.Error())), nil
 	}
-	httpidentity.Apply(req)
+	var explicitUA string
+	hasExplicitUA := false
 	for k, v := range spec.Headers {
+		if strings.EqualFold(strings.TrimSpace(k), "User-Agent") {
+			explicitUA = renderTemplate(v, params, identity)
+			hasExplicitUA = true
+			continue
+		}
 		req.Header.Set(k, renderTemplate(v, params, identity))
+	}
+	if hasExplicitUA {
+		httpidentity.ApplyUserAgent(req, explicitUA)
+	} else {
+		httpidentity.Apply(req)
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	if tr := s.httpProxyTransport(spec); tr != nil {

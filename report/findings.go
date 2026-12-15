@@ -32,6 +32,22 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "未分类"))
 }
 
+// exploitValueLabel 把利用价值代码翻译成中文分级;空或未知返回空。
+func exploitValueLabel(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "high":
+		return "高"
+	case "medium":
+		return "中"
+	case "low":
+		return "低"
+	case "none":
+		return "无"
+	default:
+		return ""
+	}
+}
+
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
 // 每条含类别/状态/所属任务/证据/详细报告)。
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
@@ -72,6 +88,12 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 		}
 		fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
+		if ev := exploitValueLabel(f.ExploitValue); ev != "" {
+			fmt.Fprintf(&b, "- **利用价值**：%s\n", ev)
+		}
+		if note := strings.TrimSpace(f.ExploitValueNote); note != "" {
+			fmt.Fprintf(&b, "- **利用价值说明**：%s\n", note)
+		}
 		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 			fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
 		}
@@ -104,6 +126,12 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 	}
 	fmt.Fprintf(&b, "- **严重等级**：%s\n", nz(f.Severity, "info"))
+	if ev := exploitValueLabel(f.ExploitValue); ev != "" {
+		fmt.Fprintf(&b, "- **利用价值**：%s\n", ev)
+	}
+	if note := strings.TrimSpace(f.ExploitValueNote); note != "" {
+		fmt.Fprintf(&b, "- **利用价值说明**：%s\n", note)
+	}
 	fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
@@ -161,7 +189,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "备注", "流量证据数量", "流量证据ID"})
+	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "利用价值", "利用价值说明", "状态", "所属任务", "发现时间", "概述", "备注", "流量证据数量", "流量证据ID"})
 	for _, f := range items {
 		id := fmt.Sprintf("%d", f.ID)
 		if f.ExportCaseID > 0 {
@@ -172,6 +200,8 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			findingTitle(f),
 			f.VulnClass,
 			nz(f.Severity, "info"),
+			exploitValueLabel(f.ExploitValue),
+			strings.TrimSpace(f.ExploitValueNote),
 			nz(f.Status, "pending"),
 			f.TaskDescription,
 			f.CreatedAt.Format("2006-01-02 15:04:05"),

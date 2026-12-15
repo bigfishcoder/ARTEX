@@ -43,6 +43,9 @@ func runGuardedBashBackground(tc *actool.ToolContext, cfg Config, command string
 		scope.CloseFD()
 	}
 	env := append([]string{}, EnsureTempEnv(tc.WorkingDir, tc.Env)...)
+	if idEnv, ierr := HostIdentityEnv(); ierr == nil && len(idEnv) > 0 {
+		env = MergeIdentityEnv(env, idEnv, string(os.PathListSeparator))
+	}
 	// Pass the command as data, not shell syntax in the trampoline.
 	env = append(env, backgroundExe+"="+exe, backgroundCommand+"="+command,
 		backgroundTimeout+"="+timeout.String(), backgroundCgroup+"="+dir,
@@ -209,6 +212,9 @@ func runBackgroundHelperSandbox(cfg Config, target sandbox.Target, workDir, comm
 		if v := os.Getenv(k); v != "" {
 			passEnv = append(passEnv, k+"="+v)
 		}
+	}
+	if idEnv, ierr := SandboxIdentityEnv(mgr.Config().LocalRootFor(target)); ierr == nil && len(idEnv) > 0 {
+		passEnv = MergeIdentityEnv(passEnv, idEnv, ":")
 	}
 	stream, err := mgr.ExecStream(ctx, target, sandbox.ExecSpec{
 		Cmd:     []string{"bash", "-c", command},

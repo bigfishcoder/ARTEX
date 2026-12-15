@@ -22,7 +22,16 @@ import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
-import { type Finding, type FindingStatus, MAX_FINDING_REMARK_RUNES, type Severity } from "@/lib/types";
+import {
+  EXPLOIT_VALUE_UNSET,
+  EXPLOIT_VALUES,
+  type ExploitValue,
+  type Finding,
+  type FindingStatus,
+  MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES,
+  MAX_FINDING_REMARK_RUNES,
+  type Severity,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -43,6 +52,8 @@ type FindingDraft = {
   vulnclass: string;
   severity: Severity;
   status: FindingStatus;
+  exploitValue: ExploitValue | "";
+  exploitValueNote: string;
   summary: string;
   evidence: string;
   report: string;
@@ -55,6 +66,8 @@ function draftFromFinding(f: Finding): FindingDraft {
     vulnclass: f.vulnclass,
     severity: f.severity,
     status: f.status,
+    exploitValue: f.exploit_value ?? "",
+    exploitValueNote: f.exploit_value_note ?? "",
     summary: f.summary,
     evidence: f.evidence,
     report: f.report ?? "",
@@ -87,10 +100,13 @@ export function FindingEditDialog({
   const trimmedRemark = draft.remark.trim();
   const remarkRunes = Array.from(trimmedRemark).length;
   const remarkTooLong = remarkRunes > MAX_FINDING_REMARK_RUNES;
+  const trimmedExploitNote = draft.exploitValueNote.trim();
+  const exploitNoteRunes = Array.from(trimmedExploitNote).length;
+  const exploitNoteTooLong = exploitNoteRunes > MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || remarkTooLong) return;
+    if (saving || remarkTooLong || exploitNoteTooLong) return;
 
     const patchPayload: Parameters<typeof api.updateFinding>[1] = {};
     const nextName = draft.name.trim();
@@ -103,6 +119,12 @@ export function FindingEditDialog({
     if (nextVulnClass !== finding.vulnclass.trim()) patchPayload.vulnclass = nextVulnClass;
     if (draft.severity !== finding.severity) patchPayload.severity = draft.severity;
     if (draft.status !== finding.status) patchPayload.status = draft.status;
+    if ((draft.exploitValue || "") !== (finding.exploit_value ?? "")) {
+      patchPayload.exploit_value = draft.exploitValue;
+    }
+    if (trimmedExploitNote !== (finding.exploit_value_note ?? "").trim()) {
+      patchPayload.exploit_value_note = trimmedExploitNote;
+    }
     if (nextSummary !== finding.summary.trim()) patchPayload.summary = nextSummary;
     if (nextEvidence !== finding.evidence) patchPayload.evidence = nextEvidence;
     if (nextReport !== (finding.report ?? "")) patchPayload.report = nextReport;
@@ -202,6 +224,64 @@ export function FindingEditDialog({
               </div>
             </div>
 
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="finding-edit-exploit-value">{ui("findingDetail.exploitValue")}</Label>
+                <Select
+                  value={draft.exploitValue || EXPLOIT_VALUE_UNSET}
+                  onValueChange={(v) =>
+                    setDraft((cur) => ({
+                      ...cur,
+                      exploitValue: v === EXPLOIT_VALUE_UNSET ? "" : (v as ExploitValue),
+                    }))
+                  }
+                  disabled={saving}
+                >
+                  <SelectTrigger id="finding-edit-exploit-value" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={EXPLOIT_VALUE_UNSET}>{ui("findingDetail.exploitValueEmpty")}</SelectItem>
+                      {EXPLOIT_VALUES.map((ev) => (
+                        <SelectItem key={ev} value={ev}>
+                          {statusMeta("exploitValue", ev, t).label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="finding-edit-exploit-note">{ui("findingDetail.exploitValueNote")}</Label>
+                <span
+                  className={cn(
+                    "text-xs tabular-nums",
+                    exploitNoteTooLong ? "text-destructive" : "text-muted-foreground",
+                  )}
+                >
+                  {exploitNoteRunes} / {MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES}
+                </span>
+              </div>
+              <Textarea
+                id="finding-edit-exploit-note"
+                rows={3}
+                value={draft.exploitValueNote}
+                onChange={(e) => setDraft((cur) => ({ ...cur, exploitValueNote: e.target.value }))}
+                placeholder={ui("findingDetail.exploitValueNotePlaceholder")}
+                aria-invalid={exploitNoteTooLong}
+                disabled={saving}
+              />
+              {exploitNoteTooLong ? (
+                <p role="alert" className="text-destructive text-xs">
+                  {ui("findingDetail.exploitValueNoteTooLong", { max: MAX_FINDING_EXPLOIT_VALUE_NOTE_RUNES })}
+                </p>
+              ) : null}
+            </div>
+
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="finding-edit-remark">{ui("findingDetail.remark")}</Label>
@@ -270,7 +350,7 @@ export function FindingEditDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
               {ui("common.cancel")}
             </Button>
-            <Button type="submit" disabled={saving || remarkTooLong}>
+            <Button type="submit" disabled={saving || remarkTooLong || exploitNoteTooLong}>
               {saving ? <Loader2Icon data-icon="inline-start" className="animate-spin" /> : null}
               {saving ? ui("screen.ff509c9ba052a2") : ui("screen.a3030bf8f16dc6")}
             </Button>

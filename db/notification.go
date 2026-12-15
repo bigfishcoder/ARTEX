@@ -482,13 +482,14 @@ func (d *DB) SetFindingStatusWithNotify(ctx context.Context, id int64, status st
 // notified=事件是否登记成功（登记失败不影响状态更新，见 RecordNotificationEventTx）。
 func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string) (from string, found bool, changed bool, notified bool, err error) {
 	var (
-		vulnclass, name, severity, summary string
-		taskID                             sql.NullInt64
-		assetIDs                           []byte
+		vulnclass, name, severity, summary, exploitValue, exploitValueNote string
+		taskID                                                             sql.NullInt64
+		assetIDs                                                           []byte
 	)
-	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status
+	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status,
+COALESCE(exploit_value,''), COALESCE(exploit_value_note,'')
 FROM findings WHERE id=$1 FOR UPDATE`, id).
-		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from)
+		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from, &exploitValue, &exploitValueNote)
 	if scanErr == sql.ErrNoRows {
 		return "", false, false, false, nil
 	}
@@ -507,16 +508,18 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)
 	notified = RecordNotificationEventTx(ctx, tx, notify.EventFindingStatusChanged, id, notify.Snapshot{
-		Kind:       notify.EventFindingStatusChanged,
-		FindingID:  id,
-		TaskID:     taskID.Int64,
-		VulnClass:  vulnclass,
-		Name:       name,
-		Severity:   severity,
-		Summary:    summary,
-		AssetIDs:   assets,
-		FromStatus: from,
-		ToStatus:   status,
+		Kind:             notify.EventFindingStatusChanged,
+		FindingID:        id,
+		TaskID:           taskID.Int64,
+		VulnClass:        vulnclass,
+		Name:             name,
+		Severity:         severity,
+		Summary:          summary,
+		ExploitValue:     exploitValue,
+		ExploitValueNote: exploitValueNote,
+		AssetIDs:         assets,
+		FromStatus:       from,
+		ToStatus:         status,
 	})
 	return from, true, true, notified, nil
 }
