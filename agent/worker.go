@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -166,6 +167,41 @@ func defaultToolsExcept(exclude ...string) []actool.CoreTool {
 		}
 	}
 	return out
+}
+
+// workerDeferredToolNames are the built-in SDK tools the worker keeps callable
+// but withholds the schema from the model's tool list (rarely/never called, so
+// their schemas are pure per-turn token cost). The four background-task tools
+// only exist when background tasks are enabled (SDK adds them under the same
+// condition), so they are deferred only then.
+func workerDeferredToolNames() []string {
+	names := []string{"LS", "sleep", "Edit", "TodoWrite", "WebFetch"}
+	if !actool.BackgroundTasksDisabled() {
+		names = append(names, "TaskOutput", "TaskStop", "TaskList", "Monitor")
+	}
+	return names
+}
+
+// workerDeferBuiltins folds workerDeferredToolNames into def: each name is
+// deferred (schema withheld), listed in the cached global block, and unlocked
+// in an existing UnlockSet (nil lets the SDK seed one with all deferred names).
+// Skips names already present, so calling it twice is a no-op.
+func workerDeferBuiltins(def DeferredInfo) DeferredInfo {
+	names := workerDeferredToolNames()
+	add := func(dst []string) []string {
+		for _, n := range names {
+			if !slices.Contains(dst, n) {
+				dst = append(dst, n)
+			}
+		}
+		return dst
+	}
+	def.Deferred = add(def.Deferred)
+	def.GlobalNames = add(def.GlobalNames)
+	if def.Unlock != nil {
+		def.Unlock.Add(names...)
+	}
+	return def
 }
 
 func (w *Worker) SetCompactionWindowResolver(fn func() int) { w.windowFn = fn }
@@ -483,6 +519,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, DisplayDir: displayRunDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
+	def = workerDeferBuiltins(def) // 少用内置工具改为 deferred(隐去 schema,仍可经 ExecuteExtraTool 调用)
 	defer cleanup()
 
 	overview, overviewFull := renderWorkerGraphOverview(tsx.graphOverviewData())
