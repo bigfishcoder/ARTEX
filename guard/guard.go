@@ -16,7 +16,29 @@ import (
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
+	actool "github.com/Autumn-27/norma/tool"
 )
+
+// deferredEnvelope unwraps a deferred-tool invocation (ExecuteExtraTool) into
+// the real tool name and its params, so intercept rules, approvals and the
+// audit log key on the tool that actually runs instead of the wrapper.
+// Non-deferred calls pass through unchanged.
+func deferredEnvelope(name string, input json.RawMessage) (string, json.RawMessage) {
+	if name != actool.ExecuteExtraToolName {
+		return name, input
+	}
+	var env struct {
+		ToolName string          `json:"tool_name"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(input, &env) != nil || env.ToolName == "" {
+		return name, input
+	}
+	if len(env.Params) == 0 {
+		env.Params = json.RawMessage("{}")
+	}
+	return env.ToolName, env.Params
+}
 
 // AuditEntry records one gated tool call.
 type AuditEntry struct {
@@ -55,6 +77,7 @@ func newGuard(ic *intercept.Interceptor) *Guard {
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
+	ev.ToolName, ev.Input = deferredEnvelope(ev.ToolName, ev.Input)
 	// Extract the shell-command surface for the audit log: Bash + the interactive-shell
 	// tools (shell_open's command, shell_send's text). Destructive/exfil gating is no
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
