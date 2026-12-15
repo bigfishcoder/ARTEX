@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -169,25 +170,69 @@ func defaultToolsExcept(exclude ...string) []actool.CoreTool {
 	return out
 }
 
+// workerDeferredRosterTools are default SDK tools taken from the resolved tools
+// roster that the worker keeps callable but withholds the schema for (rarely or
+// never called, so their schemas are pure per-turn token cost). Only those
+// actually present in the roster are deferred: a tool dropped by DB binding or
+// disabled there must not leave a dangling deferred name.
+var workerDeferredRosterTools = []string{"LS", "sleep", "Edit"}
+
+// sdkBackgroundTaskToolNames are the background-task tools agentcore.NewSession
+// appends itself (they are not in the tools roster) when its per-session task
+// manager initializes.
+var sdkBackgroundTaskToolNames = []string{"TaskOutput", "TaskStop", "TaskList", "Monitor"}
+
+var sdkProbeSeq atomic.Uint64
+
+// sdkTaskToolsReady reports whether agentcore.NewSession will register the
+// background-task tools for this worker's options: the SDK adds them iff
+// !tool.BackgroundTasksDisabled() && !opts.DisableBackgroundTasks and its
+// per-session manager constructor succeeds. The worker never sets
+// DisableBackgroundTasks, so probe that same constructor — and remove the probe
+// dir — rather than assume it succeeds: a failed init would otherwise leave
+// four names in <available-deferred-tools> that no session can resolve.
+func sdkTaskToolsReady() bool {
+	if actool.BackgroundTasksDisabled() {
+		return false
+	}
+	mgr, err := actool.NewManager(fmt.Sprintf("artex-probe-%d-%d", os.Getpid(), sdkProbeSeq.Add(1)))
+	if err != nil {
+		return false
+	}
+	mgr.Cleanup()
+	return true
+}
+
 // workerDeferredToolNames are the built-in SDK tools the worker keeps callable
-// but withholds the schema from the model's tool list (rarely/never called, so
-// their schemas are pure per-turn token cost). The four background-task tools
-// only exist when background tasks are enabled (SDK adds them under the same
-// condition), so they are deferred only then.
-func workerDeferredToolNames() []string {
-	names := []string{"LS", "sleep", "Edit", "TodoWrite", "WebFetch"}
-	if !actool.BackgroundTasksDisabled() {
-		names = append(names, "TaskOutput", "TaskStop", "TaskList", "Monitor")
+// but withholds the schema from the model's tool list. Roster tools come from
+// the post-binding tools slice; TodoWrite and WebFetch are injected by the SDK
+// from worker Options (Todos / EnableWebFetch, both always set in execute) so
+// they never appear in that slice; the background-task tools are deferred only
+// when the SDK's manager will actually initialize.
+func workerDeferredToolNames(tools []actool.CoreTool) []string {
+	present := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		present[t.Name()] = true
+	}
+	names := make([]string, 0, len(workerDeferredRosterTools)+6)
+	for _, n := range workerDeferredRosterTools {
+		if present[n] {
+			names = append(names, n)
+		}
+	}
+	names = append(names, "TodoWrite", "WebFetch")
+	if sdkTaskToolsReady() {
+		names = append(names, sdkBackgroundTaskToolNames...)
 	}
 	return names
 }
 
-// workerDeferBuiltins folds workerDeferredToolNames into def: each name is
-// deferred (schema withheld), listed in the cached global block, and unlocked
+// workerDeferBuiltins folds workerDeferredToolNames(tools) into def: each name
+// is deferred (schema withheld), listed in the cached global block, and unlocked
 // in an existing UnlockSet (nil lets the SDK seed one with all deferred names).
 // Skips names already present, so calling it twice is a no-op.
-func workerDeferBuiltins(def DeferredInfo) DeferredInfo {
-	names := workerDeferredToolNames()
+func workerDeferBuiltins(def DeferredInfo, tools []actool.CoreTool) DeferredInfo {
+	names := workerDeferredToolNames(tools)
 	add := func(dst []string) []string {
 		for _, n := range names {
 			if !slices.Contains(dst, n) {
@@ -519,7 +564,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, DisplayDir: displayRunDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
-	def = workerDeferBuiltins(def) // 少用内置工具改为 deferred(隐去 schema,仍可经 ExecuteExtraTool 调用)
+	def = workerDeferBuiltins(def, tools) // 少用内置工具改为 deferred(隐去 schema,仍可经 ExecuteExtraTool 调用)
 	defer cleanup()
 
 	overview, overviewFull := renderWorkerGraphOverview(tsx.graphOverviewData())
