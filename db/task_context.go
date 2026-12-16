@@ -561,9 +561,27 @@ func truncateUTF8(value string, maxBytes int) string {
 
 func (s *ExplorationStore) SetIntentBlockedReason(id int64, reason string) error {
 	_, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='blocked', blocked_reason=NULLIF($1,''), completed_at=now()
+SET state='blocked', blocked_reason=NULLIF($1,''), run_token='', completed_at=now()
 WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
 	return err
+}
+
+// SetIntentBlockedReasonForRun is the fenced variant used by a worker settling a
+// failed run: it marks the intent blocked only while this run still owns it
+// (state='running' AND run_token=token), so a stale run cannot overwrite a newer
+// claim of the same intent. Returns whether the row changed.
+func (s *ExplorationStore) SetIntentBlockedReasonForRun(id int64, token, reason string) (bool, error) {
+	if token == "" {
+		return false, fmt.Errorf("intent %d: empty run token", id)
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='blocked', blocked_reason=NULLIF($1,''), run_token='', completed_at=now(), content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND run_token=$4`, reason, id, s.expID, token)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // ReopenIntentsByBlockedReason re-queues blocked intents carrying the given reason
@@ -571,7 +589,7 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
 // are not starved behind newer higher-priority intents in the frontier.
 func (s *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', blocked_reason=NULL, completed_at=NULL, priority=GREATEST(priority, 5)
+SET state='open', blocked_reason=NULL, run_token='', completed_at=NULL, priority=GREATEST(priority, 5)
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2`, s.expID, reason)
 	if err != nil {
 		return 0, err

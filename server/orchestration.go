@@ -846,7 +846,8 @@ func (s *Server) unbindGoalMetDefault() {
 // 旧的版本仍保留在历史里,用户若自定义过可从版本记录找回。settings flag 守卫 → 只做一次;
 // 以后默认再变就 bump 这个 flag。全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。
 func (s *Server) reseedGoalsPrompt() {
-	const flag = "goals_prompt_constraint_step_v1"
+	// v2：默认正文新增「text 原样使用任务目标原文，禁止改写或拼入描述里的域名」。
+	const flag = "goals_prompt_verbatim_text_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}

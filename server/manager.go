@@ -291,6 +291,7 @@ type Manager struct {
 	mu                  sync.RWMutex
 	tasks               map[string]*Task
 	workerConfigChanged func()
+	terminalForensics   func(taskID string) // async anti-forensics cleanup on terminal status
 	active              string
 	trafficOn           bool // 流量捕获开关（默认关；settings.traffic_capture）
 	llmRecOn            bool // LLM 录制开关（默认关；settings.llm_record）
@@ -332,6 +333,24 @@ func (m *Manager) notifyWorkerConfigChanged() {
 	}
 }
 
+// SetTerminalForensics installs the hook that runs anti-forensics cleanup when
+// a task reaches a terminal status. The hook is invoked asynchronously so the
+// cleanup IO never blocks the lifecycle transition.
+func (m *Manager) SetTerminalForensics(fn func(taskID string)) {
+	m.mu.Lock()
+	m.terminalForensics = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyTerminalForensics(taskID string) {
+	m.mu.RLock()
+	fn := m.terminalForensics
+	m.mu.RUnlock()
+	if fn != nil {
+		go fn(taskID)
+	}
+}
+
 // Settings keys the UI toggles at runtime.
 const (
 	settingTrafficCapture      = "traffic_capture"
@@ -339,6 +358,7 @@ const (
 	settingScreenshotTimestamp = "browser_screenshot_timestamp_enabled"
 	settingOpsecEnabled        = "opsec_enabled"
 	settingAlignmentEnabled    = "alignment_prompt_enabled"
+	settingChineseOutput       = "chinese_output_enabled"
 	settingAgentTrafficBinding = "agent_traffic_binding"
 	settingWebSearchOn         = "web_search_enabled"
 	settingWebSearchBackend    = "web_search_backend"
@@ -380,6 +400,7 @@ const (
 	defaultBrowserScreenshot   = true
 	defaultScreenshotTimestamp = true
 	defaultAgentTrafficBinding = true
+	defaultChineseOutput       = true
 )
 
 // WorkerPool binds a number of worker slots to one LLM profile. Profile IDs are
@@ -917,6 +938,13 @@ const browserMCPName = "browser"
 // capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
 // MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
 func (m *Manager) syncBrowserMCPProxy() {
+	// Publish the recording proxy address so a host-side browser launch can tell
+	// whether its --proxy-server needs the per-task attribution relay.
+	if m.traffic != nil && m.TrafficEnabled() {
+		setRecordingProxyURL(m.traffic.ProxyAddr())
+	} else {
+		setRecordingProxyURL("")
+	}
 	servers, err := m.pg.ListMCP()
 	if err != nil {
 		log.Printf("[mcp] browser 代理同步: 读取 MCP 列表失败: %v", err)
@@ -2058,6 +2086,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 			mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: id})
 		}
+		m.notifyTerminalForensics(id)
 	}
 	if err := m.syncTaskRuntime(id, n); err != nil {
 		return true, err
@@ -2110,6 +2139,9 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		} else {
 			mgr.ClearIdleStop(target)
 		}
+	}
+	if pgdb.IsTerminal(status) {
+		m.notifyTerminalForensics(id)
 	}
 	if err := m.syncTaskRuntime(id, n); err != nil {
 		return err
@@ -2252,6 +2284,12 @@ func (m *Manager) forgetTask(id string, numericID int64) {
 	m.mu.Unlock()
 }
 
+// taskFileRename is the rename used while staging task files for deletion.
+// It is a package variable so tests can simulate a filesystem that rejects
+// directory renames (Windows 9p shares holding an open handle) while still
+// allowing RemoveAll.
+var taskFileRename = os.Rename
+
 type stagedTaskPath struct {
 	source string
 	staged string
@@ -2260,13 +2298,23 @@ type stagedTaskPath struct {
 type taskFileDeleteStage struct {
 	stageDir string
 	moves    []stagedTaskPath
-	deleted  bool
-	done     bool
+	// inPlace holds targets that could not be renamed into the staging directory
+	// (e.g. on Windows 9p / virtiofs shares, renaming a directory that another
+	// process holds open — a leaked Codex/AV/indexer directory handle — returns
+	// ERROR_ACCESS_DENIED even though RemoveAll on the same path succeeds). Such
+	// targets are removed in place on commit and left untouched on rollback, so
+	// the delete is never blocked by a rename that cannot succeed.
+	inPlace []string
+	deleted bool
+	done    bool
 }
 
-// stageTaskFiles atomically renames the task workspace and owned transcripts to
-// a same-filesystem staging directory. The trailing dash in the transcript
-// prefix is significant: exploration 12 must not match exploration 123.
+// stageTaskFiles renames the task workspace and owned transcripts to a
+// same-filesystem staging directory so a failed database delete can roll back.
+// Targets whose rename fails are recorded for in-place removal on commit: the
+// rename is best-effort because some filesystems reject directory renames that
+// RemoveAll accepts. The trailing dash in the transcript prefix is significant:
+// exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
@@ -2308,12 +2356,12 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 	}
 	for _, source := range targets {
 		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
-		if err := os.Rename(source, staged); err != nil {
-			cause := fmt.Errorf("stage task file %s: %w", source, err)
-			if restoreErr := stage.rollback(); restoreErr != nil {
-				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
-			}
-			return nil, cause
+		if err := taskFileRename(source, staged); err != nil {
+			// Rename can fail on filesystems that reject directory moves while a
+			// handle is held open, even though RemoveAll on the same path works.
+			// Defer those to an in-place removal on commit so deletion proceeds.
+			stage.inPlace = append(stage.inPlace, source)
+			continue
 		}
 		stage.moves = append(stage.moves, stagedTaskPath{source: source, staged: staged})
 	}
@@ -2325,9 +2373,21 @@ func (s *taskFileDeleteStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := os.RemoveAll(s.stageDir)
+	var errs []error
+	if s.stageDir != "" {
+		if err := os.RemoveAll(s.stageDir); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file stage: %w", err))
+		}
+	}
+	// Remove renamed-blocked targets in place now that the database delete has
+	// committed; RemoveAll succeeds where the earlier rename did not.
+	for _, path := range s.inPlace {
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, fmt.Errorf("remove task file %s: %w", path, err))
+		}
+	}
 	s.done = true
-	return err
+	return errors.Join(errs...)
 }
 
 func (s *taskFileDeleteStage) rollback() error {

@@ -4,11 +4,12 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { CameraIcon, ExternalLinkIcon, RadioTowerIcon, ShieldIcon } from "lucide-react";
+import { CameraIcon, EraserIcon, ExternalLinkIcon, RadioTowerIcon, ShieldIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
@@ -271,6 +272,271 @@ export function BrowserSecurityCard({
         description={t("settings.opsecHelp")}
         control={
           <Switch id="opsec-enabled" checked={opsecVal} disabled={!loaded || saving} onCheckedChange={toggleOpsec} />
+        }
+      />
+    </SettingsSectionCard>
+  );
+}
+
+export function StealthCard({
+  loaded,
+  stealthEnabled,
+  stealthMinIntervalMs,
+  stealthJitterMs,
+  stealthBrowserTimezone,
+  onSettingsUpdated,
+}: {
+  loaded: boolean;
+  stealthEnabled: boolean;
+  stealthMinIntervalMs: number;
+  stealthJitterMs: number;
+  stealthBrowserTimezone: string;
+  onSettingsUpdated: (s: Settings) => void;
+}) {
+  const { t } = useLiveTranslation();
+  const [saving, setSaving] = React.useState(false);
+  const [enabledVal, setEnabledVal] = React.useState(stealthEnabled);
+  const [intervalVal, setIntervalVal] = React.useState(String(stealthMinIntervalMs));
+  const [jitterVal, setJitterVal] = React.useState(String(stealthJitterMs));
+  const [timezoneVal, setTimezoneVal] = React.useState(stealthBrowserTimezone);
+
+  React.useEffect(() => {
+    setEnabledVal(stealthEnabled);
+  }, [stealthEnabled]);
+  React.useEffect(() => {
+    setIntervalVal(String(stealthMinIntervalMs));
+  }, [stealthMinIntervalMs]);
+  React.useEffect(() => {
+    setJitterVal(String(stealthJitterMs));
+  }, [stealthJitterMs]);
+  React.useEffect(() => {
+    setTimezoneVal(stealthBrowserTimezone);
+  }, [stealthBrowserTimezone]);
+
+  const toggleEnabled = (v: boolean) => {
+    setEnabledVal(v);
+    setSaving(true);
+    api
+      .setSettings({ stealth_enabled: v })
+      .then((s) => {
+        onSettingsUpdated(s);
+        toast.success(v ? t("settings.stealthEnabledToast") : t("settings.stealthDisabledToast"));
+      })
+      .catch((e) => {
+        setEnabledVal(!v);
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const savePacing = () => {
+    const interval = Number(intervalVal);
+    const jitter = Number(jitterVal);
+    if (
+      !Number.isInteger(interval) ||
+      !Number.isInteger(jitter) ||
+      interval < 0 ||
+      jitter < 0 ||
+      interval > 60000 ||
+      jitter > 60000
+    ) {
+      toast.error(t("settings.stealthInvalid"));
+      return;
+    }
+    setSaving(true);
+    api
+      .setSettings({
+        stealth_min_interval_ms: interval,
+        stealth_jitter_ms: jitter,
+        stealth_browser_timezone: timezoneVal.trim(),
+      })
+      .then((s) => {
+        onSettingsUpdated(s);
+        toast.success(t("settings.stealthSaved"));
+      })
+      .catch((e) => {
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <SettingsSectionCard
+      icon={ShieldIcon}
+      title={t("settings.stealth")}
+      badge={
+        <Badge variant={enabledVal ? "default" : "secondary"}>
+          {enabledVal ? t("settings.status.on") : t("settings.status.off")}
+        </Badge>
+      }
+      description={t("settings.stealthHelp")}
+    >
+      <div className="divide-y">
+        <SettingRow
+          htmlFor="stealth-enabled"
+          title={t("settings.stealthEnabled")}
+          description={t("settings.stealthEnabledHelp")}
+          control={
+            <Switch
+              id="stealth-enabled"
+              checked={enabledVal}
+              disabled={!loaded || saving}
+              onCheckedChange={toggleEnabled}
+            />
+          }
+        />
+        <SettingRow
+          htmlFor="stealth-min-interval"
+          title={t("settings.stealthMinInterval")}
+          description={t("settings.stealthPacingHelp")}
+          control={
+            <Input
+              id="stealth-min-interval"
+              type="number"
+              min={0}
+              max={60000}
+              value={intervalVal}
+              disabled={!loaded || saving}
+              onChange={(e) => setIntervalVal(e.target.value)}
+              className="w-28"
+            />
+          }
+        />
+        <SettingRow
+          htmlFor="stealth-jitter"
+          title={t("settings.stealthJitter")}
+          description={t("settings.stealthJitterHelp")}
+          control={
+            <Input
+              id="stealth-jitter"
+              type="number"
+              min={0}
+              max={60000}
+              value={jitterVal}
+              disabled={!loaded || saving}
+              onChange={(e) => setJitterVal(e.target.value)}
+              className="w-28"
+            />
+          }
+        />
+        <SettingRow
+          htmlFor="stealth-browser-timezone"
+          title={t("settings.stealthBrowserTimezone")}
+          description={t("settings.stealthBrowserTimezoneHelp")}
+          control={
+            <Input
+              id="stealth-browser-timezone"
+              type="text"
+              placeholder="America/New_York"
+              value={timezoneVal}
+              disabled={!loaded || saving}
+              onChange={(e) => setTimezoneVal(e.target.value)}
+              className="w-48"
+            />
+          }
+        />
+      </div>
+      <div className="mt-3 flex justify-end">
+        <Button type="button" size="sm" disabled={!loaded || saving} onClick={savePacing}>
+          {t("settings.save")}
+        </Button>
+      </div>
+    </SettingsSectionCard>
+  );
+}
+
+export function ForensicsCard({
+  loaded,
+  cleanupOnFinish,
+  inlineCleanup,
+  onSettingsUpdated,
+}: {
+  loaded: boolean;
+  cleanupOnFinish: boolean;
+  inlineCleanup: boolean;
+  onSettingsUpdated: (s: Settings) => void;
+}) {
+  const { t } = useLiveTranslation();
+  const [saving, setSaving] = React.useState(false);
+  const [cleanupVal, setCleanupVal] = React.useState(cleanupOnFinish);
+  const [inlineVal, setInlineVal] = React.useState(inlineCleanup);
+
+  React.useEffect(() => {
+    setCleanupVal(cleanupOnFinish);
+  }, [cleanupOnFinish]);
+  React.useEffect(() => {
+    setInlineVal(inlineCleanup);
+  }, [inlineCleanup]);
+
+  const toggleCleanupOnFinish = (v: boolean) => {
+    setCleanupVal(v);
+    setSaving(true);
+    api
+      .setSettings({ forensics_cleanup_on_finish: v })
+      .then((s) => {
+        onSettingsUpdated(s);
+        toast.success(t("settings.forensicsSaved"));
+      })
+      .catch((e) => {
+        setCleanupVal(!v);
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const toggleInlineCleanup = (v: boolean) => {
+    setInlineVal(v);
+    setSaving(true);
+    api
+      .setSettings({ forensics_inline_cleanup: v })
+      .then((s) => {
+        onSettingsUpdated(s);
+        toast.success(t("settings.forensicsSaved"));
+      })
+      .catch((e) => {
+        setInlineVal(!v);
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <SettingsSectionCard
+      icon={EraserIcon}
+      title={t("settings.forensics")}
+      badge={
+        <Badge variant={cleanupVal ? "default" : "secondary"}>
+          {cleanupVal ? t("settings.status.on") : t("settings.status.off")}
+        </Badge>
+      }
+      description={t("settings.forensicsHelp")}
+      contentClassName="divide-y"
+    >
+      <SettingRow
+        htmlFor="forensics-cleanup-on-finish"
+        title={t("settings.forensicsCleanupOnFinish")}
+        description={t("settings.forensicsCleanupOnFinishHelp")}
+        control={
+          <Switch
+            id="forensics-cleanup-on-finish"
+            checked={cleanupVal}
+            disabled={!loaded || saving}
+            onCheckedChange={toggleCleanupOnFinish}
+          />
+        }
+      />
+      <SettingRow
+        htmlFor="forensics-inline-cleanup"
+        title={t("settings.forensicsInlineCleanup")}
+        description={t("settings.forensicsInlineCleanupHelp")}
+        indented
+        control={
+          <Switch
+            id="forensics-inline-cleanup"
+            checked={inlineVal}
+            disabled={!loaded || saving}
+            onCheckedChange={toggleInlineCleanup}
+          />
         }
       />
     </SettingsSectionCard>

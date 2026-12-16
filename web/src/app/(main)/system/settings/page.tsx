@@ -30,7 +30,13 @@ import { ChatPreferencesCard } from "./_components/chat-preferences-card";
 import { McpServerCard } from "./_components/mcp-server-card";
 import { PythonInterpreterCard, WebSearchCard, WorkersCard } from "./_components/runtime-tools-cards";
 import { SandboxCard } from "./_components/sandbox-card";
-import { BrowserSecurityCard, ProxyShortcutCard, TrafficRecordingCard } from "./_components/traffic-security-cards";
+import {
+  BrowserSecurityCard,
+  ForensicsCard,
+  ProxyShortcutCard,
+  StealthCard,
+  TrafficRecordingCard,
+} from "./_components/traffic-security-cards";
 import { UpdateCard } from "./_components/update-card";
 
 type CategoryId = "maintenance" | "security" | "runtime" | "traffic" | "agent" | "preferences";
@@ -58,6 +64,12 @@ interface SettingsFormState {
   browserScreenshot: boolean;
   browserScreenshotTimestamp: boolean;
   opsecEnabled: boolean;
+  stealthEnabled: boolean;
+  stealthMinIntervalMs: number;
+  stealthJitterMs: number;
+  stealthBrowserTimezone: string;
+  forensicsCleanupOnFinish: boolean;
+  forensicsInlineCleanup: boolean;
   agentTrafficBinding: boolean;
   webSearch: boolean;
   backend: string;
@@ -73,6 +85,7 @@ interface SettingsFormState {
   injectPlanner: boolean;
   injectWorker: boolean;
   noaCompaction: boolean;
+  chineseOutput: boolean;
 }
 
 const DEFAULT_SETTINGS_STATE: SettingsFormState = {
@@ -85,6 +98,12 @@ const DEFAULT_SETTINGS_STATE: SettingsFormState = {
   browserScreenshot: true,
   browserScreenshotTimestamp: true,
   opsecEnabled: false,
+  stealthEnabled: false,
+  stealthMinIntervalMs: 300,
+  stealthJitterMs: 200,
+  stealthBrowserTimezone: "",
+  forensicsCleanupOnFinish: true,
+  forensicsInlineCleanup: false,
   agentTrafficBinding: true,
   webSearch: false,
   backend: "ddgs",
@@ -100,6 +119,7 @@ const DEFAULT_SETTINGS_STATE: SettingsFormState = {
   injectPlanner: true,
   injectWorker: true,
   noaCompaction: false,
+  chineseOutput: true,
 };
 
 function mapSettingsToState(s: Settings): SettingsFormState {
@@ -113,6 +133,12 @@ function mapSettingsToState(s: Settings): SettingsFormState {
     browserScreenshot: s.browser_screenshot_enabled !== false,
     browserScreenshotTimestamp: s.browser_screenshot_timestamp_enabled !== false,
     opsecEnabled: !!s.opsec_enabled,
+    stealthEnabled: !!s.stealth_enabled,
+    stealthMinIntervalMs: s.stealth_min_interval_ms ?? 300,
+    stealthJitterMs: s.stealth_jitter_ms ?? 200,
+    stealthBrowserTimezone: s.stealth_browser_timezone ?? "",
+    forensicsCleanupOnFinish: s.forensics_cleanup_on_finish !== false,
+    forensicsInlineCleanup: !!s.forensics_inline_cleanup,
     agentTrafficBinding: s.agent_traffic_binding !== false,
     webSearch: !!s.web_search_enabled,
     backend: s.web_search_backend || "ddgs",
@@ -128,6 +154,7 @@ function mapSettingsToState(s: Settings): SettingsFormState {
     injectPlanner: s.constraints_inject_planner !== false,
     injectWorker: s.constraints_inject_worker !== false,
     noaCompaction: !!s.noa_compaction,
+    chineseOutput: s.chinese_output_enabled !== false,
   };
 }
 
@@ -307,6 +334,34 @@ export default function SystemSettingsPage() {
       ),
     },
     {
+      id: "stealth",
+      category: "traffic",
+      keywordKeys: ["settings.keywords.stealth"],
+      render: () => (
+        <StealthCard
+          loaded={loaded}
+          stealthEnabled={state.stealthEnabled}
+          stealthMinIntervalMs={state.stealthMinIntervalMs}
+          stealthJitterMs={state.stealthJitterMs}
+          stealthBrowserTimezone={state.stealthBrowserTimezone}
+          onSettingsUpdated={apply}
+        />
+      ),
+    },
+    {
+      id: "forensics",
+      category: "traffic",
+      keywordKeys: ["settings.keywords.forensics"],
+      render: () => (
+        <ForensicsCard
+          loaded={loaded}
+          cleanupOnFinish={state.forensicsCleanupOnFinish}
+          inlineCleanup={state.forensicsInlineCleanup}
+          onSettingsUpdated={apply}
+        />
+      ),
+    },
+    {
       id: "globalProxy",
       category: "traffic",
       keywordKeys: ["settings.keywords.globalProxy"],
@@ -344,13 +399,14 @@ export default function SystemSettingsPage() {
     {
       id: "automation",
       category: "agent",
-      keywordKeys: ["settings.keywords.autoTitles", "settings.keywords.noa"],
+      keywordKeys: ["settings.keywords.autoTitles", "settings.keywords.noa", "settings.keywords.chineseOutput"],
       render: () => (
         <AutomationExperimentalCard
           loaded={loaded}
           taskAutoTitleEnabled={state.taskAutoTitleEnabled}
           chatAutoTitleEnabled={state.chatAutoTitleEnabled}
           noaCompaction={state.noaCompaction}
+          chineseOutput={state.chineseOutput}
           onSettingsUpdated={apply}
         />
       ),

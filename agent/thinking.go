@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"iter"
+	"strings"
 
 	"github.com/Autumn-27/norma/llm"
 )
@@ -96,4 +97,42 @@ func (p *staleThinkingProvider) Stream(ctx context.Context, req llm.CompletionRe
 func (p *staleThinkingProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	req.Messages = trimStaleThinking(req.Messages)
 	return p.inner.Complete(ctx, req)
+}
+
+// chineseOutputGuardProvider decorates an llm.Provider so every request carries
+// the resident Chinese-output rule even when the caller builds its own system
+// prompt (auxiliary completions, third-party wrappers). renderSystem already
+// appends the same block, so the two must not stack.
+type chineseOutputGuardProvider struct{ inner llm.Provider }
+
+func withChineseOutputGuard(p llm.Provider) llm.Provider {
+	if p == nil {
+		return nil
+	}
+	return &chineseOutputGuardProvider{inner: p}
+}
+
+func (p *chineseOutputGuardProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return p.inner.Stream(ctx, ensureChineseOutput(req))
+}
+
+func (p *chineseOutputGuardProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return p.inner.Complete(ctx, ensureChineseOutput(req))
+}
+
+// ensureChineseOutput adds the language rule to a request that does not carry
+// it yet. Off → the request passes through untouched.
+func ensureChineseOutput(req llm.CompletionRequest) llm.CompletionRequest {
+	block := chineseOutputConstraint()
+	if block == "" {
+		return req
+	}
+	for _, s := range req.System {
+		if strings.Contains(s, chineseOutputBlock) {
+			return req
+		}
+	}
+	// 不动 DynamicBoundary：在末尾追加不改变既有缓存前缀的下标语义。
+	req.System = append(append([]string(nil), req.System...), block)
+	return req
 }

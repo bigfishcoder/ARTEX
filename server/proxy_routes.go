@@ -172,11 +172,13 @@ func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL,
 	case "pool", "proxy":
 		raw := s.resolveRouteEffectiveRawURL(r)
 		if raw == "" {
-			return nil, false
+			// Fail closed: the owner explicitly selected a proxy/pool route; an
+			// unresolved route must not silently fall back to direct egress.
+			return traffic.BlockedUpstream, true
 		}
 		u, err := traffic.ValidateProxyURL(raw)
 		if err != nil {
-			return nil, false
+			return traffic.BlockedUpstream, true
 		}
 		return u, true
 	default:

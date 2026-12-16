@@ -965,7 +965,7 @@ func (n *NetstackGateway) serveNetstackUDPRelay(uconn *gonet.UDPConn, srcAddr, o
 
 	policy := NormalizeUDPPolicy(n.backend.UDPPolicy())
 	upstream := n.backend.ResolveUpstream(src)
-	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) {
+	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) || IsBlockedUpstream(upstream) {
 		reason := "UDP 流量已被策略阻断"
 		if upstream != nil {
 			reason = "已启用出口代理，为防止真实出口 IP 泄露已阻断直连 UDP（OPSEC）"
@@ -1225,7 +1225,7 @@ func (n *NetstackGateway) handleICMPv4Echo(rawPkt []byte) {
 
 	policy := NormalizeUDPPolicy(n.backend.UDPPolicy())
 	upstream := n.backend.ResolveUpstream(src)
-	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) {
+	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) || IsBlockedUpstream(upstream) {
 		reason := "ICMP traffic blocked by gateway policy"
 		if upstream != nil {
 			reason = "Direct ICMP blocked while egress proxy is active (OPSEC)"

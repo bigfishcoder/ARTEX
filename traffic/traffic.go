@@ -32,6 +32,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -196,6 +197,10 @@ type Traffic struct {
 	dnsWrites        atomic.Int64
 	flowAttr         sync.Map // uuid.UUID -> SourceIdentity
 	connAttr         sync.Map // remoteAddr(string) -> connAttrEntry
+	// stealthCtl is nil when stealth is not configured. stealthFlows maps a
+	// flow id to its host so the response status can feed adaptive backoff.
+	stealthCtl   atomic.Pointer[stealth.Controller]
+	stealthFlows sync.Map
 }
 // EnableSSRFGuard installs an outbound destination filter on the recording
 // proxy so sandboxed workloads cannot pivot to localhost, cloud metadata, or
@@ -272,9 +277,17 @@ func Open(dir, addr string) (*Traffic, error) {
 		}
 		if req != nil {
 			src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
-			return t.resolveUpstreamForSource(src), nil
+			u := t.resolveUpstreamForSource(src)
+			if IsBlockedUpstream(u) {
+				return nil, fmt.Errorf("egress proxy route unavailable for this source (fail-closed)")
+			}
+			return u, nil
 		}
-		return t.upstream.Load(), nil
+		u := t.upstream.Load()
+		if IsBlockedUpstream(u) {
+			return nil, fmt.Errorf("egress proxy route unavailable (fail-closed)")
+		}
+		return u, nil
 	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
@@ -650,6 +663,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if _, present := f.Request.Header["User-Agent"]; !present {
 		f.Request.Header.Set("User-Agent", "")
 	}
+	if s.t != nil {
+		s.t.applyStealthRequest(f)
+	}
 }
 
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
@@ -681,6 +697,11 @@ func (s *sink) ServerConnected(connCtx *mproxy.ConnContext) {
 		_ = connCtx.ServerConn.Conn.Close()
 	}
 }
+func (s *sink) Responseheaders(f *mproxy.Flow) {
+	if s.t != nil {
+		s.t.observeStealthResponse(f)
+	}
+}
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return
@@ -695,6 +716,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if f != nil && s.t != nil {
 		s.t.flowAttr.Delete(f.Id)
+		s.t.stealthFlows.Delete(f.Id)
 	}
 	s.t.reportUpstreamFailure(err)
 	s.t.maybePassthrough(f, err)

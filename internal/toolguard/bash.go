@@ -59,6 +59,9 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	if err := CheckCommandIdentity(in.Command); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	if err := CheckShellProfileWrite(in.Command); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	cfg := FromEnv()
 	timeout := cfg.ResolveTimeout(in.TimeoutMS)
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
@@ -76,11 +79,21 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	if tc != nil {
 		cmd.Dir = tc.WorkingDir
 		extra := EnsureTempEnv(tc.WorkingDir, tc.Env)
+		extra = append(extra, HistoryEnv()...)
 		if idEnv, ierr := HostIdentityEnv(); ierr == nil && len(idEnv) > 0 {
 			extra = MergeIdentityEnv(extra, idEnv, string(os.PathListSeparator))
 		}
 		if env := mergedEnv(extra); env != nil {
 			cmd.Env = env
+		}
+	}
+
+	var inlineTmpDir string
+	if InlineCleanupEnabled() && tc != nil {
+		if dir := inlineTempDir(tc.WorkingDir, tc.Env); dir != "" {
+			inlineTmpDir = dir
+			before := snapshotDirNames(dir)
+			defer removeNewEntries(inlineTmpDir, before)
 		}
 	}
 
@@ -157,6 +170,7 @@ func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool
 	if tc != nil && len(tc.Env) > 0 {
 		extraEnv = append(extraEnv, tc.Env...)
 	}
+	extraEnv = append(extraEnv, HistoryEnv()...)
 	if idEnv, ierr := SandboxIdentityEnv(mgr.Config().LocalRootFor(target)); ierr == nil && len(idEnv) > 0 {
 		extraEnv = MergeIdentityEnv(extraEnv, idEnv, ":")
 	}

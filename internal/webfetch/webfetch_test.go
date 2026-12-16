@@ -74,7 +74,7 @@ func TestIdentityAcrossRoutes(t *testing.T) {
 							t.Error(err)
 							return
 						}
-						conn.Close() // Deterministic EOF, causing the SDK-compatible retry.
+						conn.Close() // Deterministic proxy failure: must fail closed, not retry direct.
 						return
 					}
 					req := r.Clone(r.Context())
@@ -102,6 +102,18 @@ func TestIdentityAcrossRoutes(t *testing.T) {
 					cfg.Proxy = proxy.URL
 				}
 				result := callFetch(t, New(cfg), target.URL+"/start", true)
+				if route == "fallback" {
+					if !result.IsError {
+						t.Fatalf("proxy failure must fail closed, got %+v", result)
+					}
+					if targetCalls.Load() != 0 {
+						t.Fatalf("WebFetch bypassed the failed proxy: target calls = %d", targetCalls.Load())
+					}
+					if proxyCalls.Load() == 0 {
+						t.Error("configured proxy was bypassed")
+					}
+					return
+				}
 				for _, want := range []string{"[200 OK]", "# Page", "=== RECON ===", "keep", "/app.js", "csrf(hidden=token)"} {
 					if result.IsError || !strings.Contains(result.Flatten(), want) {
 						t.Fatalf("missing %q in result: %+v", want, result)

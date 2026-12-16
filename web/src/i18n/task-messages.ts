@@ -16,12 +16,16 @@ export const taskMessages = {
   ],
   "taskWorkers.saved": ["Worker 并发已更新", "Worker concurrency updated"],
   "taskWorkers.saveFailed": ["Worker 并发更新失败：{{message}}", "Could not update Worker concurrency: {{message}}"],
-  // Worker 列表/会话头里的意图血缘标记：接续自哪个意图、经哪些事实、产出了什么。
+  // Worker 列表/会话头里的意图血缘标记：接续自哪个意图、经哪些事实。
   "taskWorkers.continuesBadge": ["接 {{ids}}", "from {{ids}}"],
   "taskWorkers.continuesFrom": ["接续自意图 {{ids}}", "Continues intent {{ids}}"],
   "taskWorkers.continuesVia": ["经事实 {{facts}}", "via {{facts}}"],
-  "taskWorkers.yieldsBadge": ["产 {{ids}}", "yields {{ids}}"],
-  "taskWorkers.yieldsTitle": ["产出 {{ids}}", "Yields {{ids}}"],
+  // 会话/意图行上的漏洞编号徽标：该 worker 产出的漏洞。
+  "taskWorkers.findingBadge": ["漏洞 {{ids}}", "finding {{ids}}"],
+  "taskWorkers.findingBadgeTitle": [
+    "本会话产出 {{count}} 个漏洞：{{name}}（点击查看详情）",
+    "This session produced {{count}} finding(s): {{name}} (click to view)",
+  ],
   "taskFiles.tab": ["文件", "Files"],
   "taskFiles.tree": ["目录树", "Directory tree"],
   "taskFiles.recent": ["最近文件", "Recent files"],

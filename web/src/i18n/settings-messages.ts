@@ -33,6 +33,8 @@ export const settingsMessages = {
   "settings.timestampsDisabled": ["已关闭截图时间标记", "Screenshot timestamps disabled"],
   "settings.opsecEnabled": ["已开启 OPSEC 准则", "OPSEC guidelines enabled"],
   "settings.opsecDisabled": ["已关闭 OPSEC 准则", "OPSEC guidelines disabled"],
+  "settings.chineseOutputEnabled": ["已开启中文思考与回复", "Chinese reasoning and replies enabled"],
+  "settings.chineseOutputDisabled": ["已关闭中文思考与回复", "Chinese reasoning and replies disabled"],
   "settings.category.system": ["系统与账号", "System and account"],
   "settings.category.systemHint": ["版本、登录与基础配置", "Version, sign-in and basic settings"],
   "settings.category.traffic": ["流量与安全", "Traffic and security"],
@@ -229,6 +231,61 @@ export const settingsMessages = {
     "要求执行型 Agent 复用流量和浏览器特征、控制请求噪声，并遵守平台代理与授权范围。",
     "Require execution Agents to reuse traffic and browser characteristics, reduce request noise, and respect platform proxy settings and authorized scope.",
   ],
+  "settings.chineseOutput": ["中文思考与回复", "Chinese reasoning and replies"],
+  "settings.chineseOutputHelp": [
+    "模型思考过程与面向用户的回复一律使用简体中文；代码、命令、URL、工具名、工具参数与 payload 保持原样。",
+    "Model reasoning and user-facing replies use Simplified Chinese. Code, commands, URLs, tool names, tool arguments and payloads stay verbatim.",
+  ],
+  "settings.chineseOutputToggle": ["启用中文输出", "Enable Chinese output"],
+  "settings.chineseOutputToggleHelp": [
+    "作为平台常驻规则追加到所有 Agent 与辅助请求的系统提示尾部，对之后启动的运行生效；关闭后恢复模型默认语言。",
+    "Appended as a code-owned tail to every Agent and auxiliary request system prompt; applies to runs started afterward. Disabling restores the model default language.",
+  ],
+  "settings.stealth": ["可控隐匿", "Controlled stealth"],
+  "settings.stealthHelp": [
+    "开启后，记录代理只在表现层改写脚本客户端的浏览器身份并按 host 节律发送请求（真实浏览器自带的身份保持原样）；语义字段与方法、路径、正文保持冻结，连续受阻时自动降级回退。",
+    "When enabled, the recording proxy only rewrites presentation-layer identity for script clients and paces requests per host (a real browser keeps its own identity). Method, path, body and semantic headers stay frozen, and repeated blocks degrade the host automatically.",
+  ],
+  "settings.stealthEnabled": ["启用表现层隐匿", "Enable presentation stealth"],
+  "settings.stealthEnabledHelp": [
+    "仅改写平台可确定来源的脚本客户端 UA 及其配套头；带 Sec-Fetch-* 的真实浏览器、自定义或空 UA 一律原样保留。",
+    "Only UAs known to be platform-derived are rewritten together with their paired headers. Real browsers (Sec-Fetch-* present), custom and empty UAs are left untouched.",
+  ],
+  "settings.stealthMinInterval": ["同 host 最小间隔（毫秒）", "Per-host minimum interval (ms)"],
+  "settings.stealthPacingHelp": [
+    "同一 host 两次请求之间的最小等待，覆盖 bash、Python 与浏览器全部通道。",
+    "Minimum wait between two requests to the same host across bash, Python and browser channels.",
+  ],
+  "settings.stealthJitter": ["随机抖动（毫秒）", "Random jitter (ms)"],
+  "settings.stealthJitterHelp": [
+    "在每个间隔上叠加 0 到该值的随机延迟，避免固定节拍。",
+    "Adds 0 to this value of random delay to each interval to avoid a fixed cadence.",
+  ],
+  "settings.stealthBrowserTimezone": ["浏览器时区对齐", "Browser timezone alignment"],
+  "settings.stealthBrowserTimezoneHelp": [
+    "IANA 时区名（如 America/New_York），留空保留系统默认。仅对之后启动的浏览器进程生效，用于让浏览器时钟与出口地区一致；Linux 沙箱生效，Windows 本机使用系统时区。",
+    "IANA timezone name (e.g. America/New_York); leave blank for the system default. Applies to browsers launched afterwards so the browser clock matches the egress region. Honoured on Linux sandboxes; Windows hosts keep the OS timezone.",
+  ],
+  "settings.stealthEnabledToast": ["已开启可控隐匿", "Controlled stealth enabled"],
+  "settings.stealthDisabledToast": ["已关闭可控隐匿", "Controlled stealth disabled"],
+  "settings.stealthSaved": ["隐匿参数已保存", "Stealth settings saved"],
+  "settings.stealthInvalid": ["间隔与抖动需为 0–60000 的整数", "Interval and jitter must be integers between 0 and 60000"],
+  "settings.forensics": ["反取证清理", "Anti-forensics cleanup"],
+  "settings.forensicsHelp": [
+    "管理本地运行痕迹的清理范围。只清理运行过程留下的本机痕迹，流量库、findings、evidence 证据与报告默认保留。",
+    "Control what local run traces are cleaned up. Only local traces left by the run are removed; the traffic store, findings, evidence and reports are kept by default.",
+  ],
+  "settings.forensicsCleanupOnFinish": ["结束时清理本地运行痕迹", "Clean local run traces on finish"],
+  "settings.forensicsCleanupOnFinishHelp": [
+    "开启后，任务或会话结束时清理本地运行痕迹：任务与各 run 的临时目录、每任务浏览器缓存、transcript 凭据脱敏、沙箱容器重置。默认保留 traffic 流量库、findings、evidence 证据与报告。",
+    "When enabled, the end of a task or conversation cleans up local run traces: the task and per-run temp directories, the per-task browser cache, credential redaction in transcripts and a sandbox container reset. The traffic store, findings, evidence and reports are retained by default.",
+  ],
+  "settings.forensicsInlineCleanup": ["行内即时清理临时文件", "Inline cleanup of temporary files"],
+  "settings.forensicsInlineCleanupHelp": [
+    "每条 shell 命令结束后，立即清掉该命令在隔离 TMPDIR 里新建的临时文件。默认关闭；需要保留中间文件的多步操作会被打断。",
+    "After each shell command finishes, immediately delete the temporary files that command created in its isolated TMPDIR. Off by default, since multi-step work that needs to keep intermediate files would be interrupted.",
+  ],
+  "settings.forensicsSaved": ["反取证清理设置已保存", "Anti-forensics cleanup settings saved"],
   "settings.globalProxy": ["全局代理", "Global proxy"],
   "settings.globalProxyHelp": [
     "设置 Agent 目标流量的统一出口。留空时直连；网络搜索和 LLM 代理不受影响。",
@@ -825,6 +882,14 @@ export const settingsMessages = {
     "截图 浏览器报告时间 OPSEC 请求头 代理 TLS 流量",
     "screenshots browser report timestamp OPSEC headers proxy TLS traffic",
   ],
+  "settings.keywords.stealth": [
+    "可控隐匿 stealth 指纹 节律 限速 UA 降级 X-Artex-Critical",
+    "controlled stealth fingerprint pacing rate limit UA degrade X-Artex-Critical",
+  ],
+  "settings.keywords.forensics": [
+    "反取证 清理 痕迹 临时目录 浏览器缓存 transcript 脱敏 沙箱 重置 TMPDIR",
+    "anti-forensics cleanup traces temp directory browser cache transcript redaction sandbox reset TMPDIR",
+  ],
   "settings.keywords.globalProxy": [
     "全局代理 出口 IP socks5 http https",
     "global proxy outbound IP egress SOCKS5 HTTP HTTPS pool rotation health check reconnection",
@@ -835,6 +900,10 @@ export const settingsMessages = {
   ],
   "settings.keywords.noa": ["实验 noa 压缩", "experimental noa compaction context compression"],
   "settings.keywords.autoTitles": ["自动标题 任务 对话", "automatic titles task names conversations chat"],
+  "settings.keywords.chineseOutput": [
+    "中文 简体 语言 思考 回复 reasoning language",
+    "Chinese Simplified language reasoning replies output",
+  ],
   "settings.keywords.intelligence": ["任务情报 凭据 线索", "task intelligence credentials leads sensitive data"],
   "settings.keywords.webSearch": [
     "网络搜索 Brave Tavily DuckDuckGo DeepSeek web_search",

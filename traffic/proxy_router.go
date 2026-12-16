@@ -15,6 +15,17 @@ import (
 	xproxy "golang.org/x/net/proxy"
 )
 
+// BlockedUpstream is the fail-closed sentinel returned when a source has an
+// explicit proxy/pool egress route but the route cannot be resolved (e.g. its
+// proxy pool is empty or invalid). Dialers must reject it instead of falling
+// back to a direct connection, which would leak the real egress IP.
+var BlockedUpstream = &url.URL{Scheme: "artex-block", Host: "egress-route-unavailable"}
+
+// IsBlockedUpstream reports whether u is the fail-closed sentinel.
+func IsBlockedUpstream(u *url.URL) bool {
+	return u != nil && u.Scheme == BlockedUpstream.Scheme && u.Host == BlockedUpstream.Host
+}
+
 // UpstreamResolver overrides the global upstream proxy for a specific traffic
 // source (sandbox container / task / session). Returning (nil, true) forces a
 // direct connection; returning (u, true) routes through u; returning (_, false)
@@ -65,6 +76,9 @@ func MaskProxyURL(u *url.URL) string {
 // dialTCPThroughUpstream establishes a TCP connection to target (host:port),
 // either directly or via an HTTP/HTTPS CONNECT or SOCKS5/SOCKS5H upstream proxy.
 func dialTCPThroughUpstream(ctx context.Context, upstream *url.URL, target string, timeout time.Duration) (net.Conn, error) {
+	if IsBlockedUpstream(upstream) {
+		return nil, fmt.Errorf("egress proxy route unavailable for this source (fail-closed): %s", target)
+	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}

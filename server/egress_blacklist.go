@@ -353,7 +353,7 @@ const taskEgressCacheTTL = 3 * time.Second
 // checkTaskEgressBlacklist evaluates task-scoped task_intercept_rules at the
 // recording proxy egress boundary (#218 Phase 2). Built-in SSRF guard is always
 // evaluated before this callback and cannot be bypassed by task allow rules.
-func (s *Server) checkTaskEgressBlacklist(taskIDStr, rawHost, scheme string) (string, string) {
+func (s *Server) checkTaskEgressBlacklist(taskIDStr, rawHost, scheme string, noLocalResolve bool) (string, string) {
 	if s == nil || s.m == nil || s.m.Assets() == nil {
 		return "", ""
 	}
@@ -383,14 +383,23 @@ func (s *Server) checkTaskEgressBlacklist(taskIDStr, rawHost, scheme string) (st
 		return "", ""
 	}
 	if len(entry.allow) > 0 {
-		if reason, _ := traffic.MatchEgressRules(entry.allow, rawHost, scheme); reason != "" {
+		if reason, _ := matchTaskEgressRules(entry.allow, rawHost, scheme, noLocalResolve); reason != "" {
 			return "", ""
 		}
 	}
-	if reason, pat := traffic.MatchEgressRules(entry.block, rawHost, scheme); reason != "" {
+	if reason, pat := matchTaskEgressRules(entry.block, rawHost, scheme, noLocalResolve); reason != "" {
 		return fmt.Sprintf("task #%d intercept rule: %s", taskID, reason), pat
 	}
 	return "", ""
+}
+
+// matchTaskEgressRules checks task rules without local DNS when the traffic is
+// proxy-routed, so target domains never leak to the host resolver.
+func matchTaskEgressRules(rules []traffic.EgressBlacklistRule, rawHost, scheme string, noLocalResolve bool) (string, string) {
+	if noLocalResolve {
+		return traffic.MatchEgressRulesNoResolve(rules, rawHost, scheme)
+	}
+	return traffic.MatchEgressRules(rules, rawHost, scheme)
 }
 
 // loadTaskEgressRules returns translated block rules for one task (used for gateway sync).

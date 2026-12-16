@@ -50,6 +50,9 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 		if err != nil {
 			return err
 		}
+		// Screenshot links are rewritten to archive paths by now; scrub the
+		// remaining operator-local directories before the text leaves the host.
+		reportText = report.RedactHostPaths(reportText, report.HostPathReplacements(workspaceDir))
 		w, err := zw.Create(name)
 		if err != nil {
 			return err
@@ -189,7 +192,12 @@ func prepareFindingExportReport(markdown string, findingID int64, workspaceDir s
 			if statErr != nil {
 				return "", nil, statErr
 			}
-			screenshots = append(screenshots, exportedScreenshot{ReportPath: raw, ArchivePath: archivePath, SourcePath: source, CapturedAt: info.ModTime().Format("2006-01-02 15:04:05")})
+			screenshots = append(screenshots, exportedScreenshot{
+				ReportPath:  redactExportPath(workspaceDir, raw),
+				ArchivePath: archivePath,
+				SourcePath:  source,
+				CapturedAt:  info.ModTime().Format("2006-01-02 15:04:05"),
+			})
 			seen[archivePath] = true
 		}
 		// Preserve the original alt text and only replace the image URL.
@@ -200,6 +208,27 @@ func prepareFindingExportReport(markdown string, findingID int64, workspaceDir s
 	}
 	out.WriteString(markdown[last:])
 	return out.String(), screenshots, nil
+}
+
+// redactExportPath strips the local workspace root from a path written into an
+// export manifest: only a workspace-relative path (or the basename) is kept so
+// exported evidence never discloses host filesystem layout.
+func redactExportPath(workspaceDir, raw string) string {
+	value := strings.TrimSpace(raw)
+	value = strings.TrimPrefix(value, "workspace://")
+	value = strings.TrimPrefix(value, "file://")
+	if value == "" {
+		return ""
+	}
+	if !filepath.IsAbs(value) {
+		return filepath.ToSlash(value)
+	}
+	clean := filepath.Clean(value)
+	rel, err := filepath.Rel(filepath.Clean(workspaceDir), clean)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.Base(clean)
 }
 
 func resolveExportScreenshot(workspaceDir, raw string) (string, bool) {

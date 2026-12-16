@@ -170,6 +170,68 @@ func TestStageTaskFilesRollbackReportsRestoreFailure(t *testing.T) {
 	}
 }
 
+func TestStageTaskFilesFallsBackToInPlaceWhenRenameFails(t *testing.T) {
+	dataDir := t.TempDir()
+	paths := []string{
+		filepath.Join("tasks", "77", "notes.txt"),
+		filepath.Join("transcripts", "exp12-main.jsonl"),
+	}
+	for _, path := range paths {
+		createDeleteFixture(t, dataDir, path, false)
+	}
+
+	// Simulate a filesystem where directory/file renames are rejected but
+	// RemoveAll (in-place) still works — the Windows 9p leaked-handle case.
+	original := taskFileRename
+	taskFileRename = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { taskFileRename = original })
+
+	stage, err := stageTaskFiles(dataDir, "77", 12)
+	if err != nil {
+		t.Fatalf("stage should not fail when rename is rejected: %v", err)
+	}
+	if !stage.deleted {
+		t.Fatal("expected in-place deletion to be reported")
+	}
+	if len(stage.inPlace) != len(paths) {
+		t.Fatalf("inPlace=%d, want %d", len(stage.inPlace), len(paths))
+	}
+	// Stage must not delete yet: rollback safety requires originals to survive
+	// until the database delete commits.
+	for _, path := range paths {
+		assertPathExists(t, filepath.Join(dataDir, path))
+	}
+	if err := stage.commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	for _, path := range paths {
+		assertPathMissing(t, filepath.Join(dataDir, path))
+	}
+}
+
+func TestStageTaskFilesInPlaceSurvivesRollback(t *testing.T) {
+	dataDir := t.TempDir()
+	path := filepath.Join("tasks", "77", "notes.txt")
+	createDeleteFixture(t, dataDir, path, false)
+
+	original := taskFileRename
+	taskFileRename = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { taskFileRename = original })
+
+	stage, err := stageTaskFiles(dataDir, "77", 12)
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	// A failed database delete rolls back; in-place targets must remain intact.
+	// rollbackTaskDelete always returns the joined cause, so only the absence of
+	// a restore error matters — and the original file must still exist.
+	cause := errors.New("forced failure")
+	if err := rollbackTaskDelete(cause, nil, stage); !errors.Is(err, cause) {
+		t.Fatalf("rollback err=%v, want original cause preserved", err)
+	}
+	assertPathExists(t, filepath.Join(dataDir, path))
+}
+
 func TestManagerDeleteTaskRestoresFilesAndTrafficWhenPostgresDeleteFails(t *testing.T) {
 	dataDir := t.TempDir()
 	m, err := NewManager(dataDir, "")

@@ -188,8 +188,24 @@ func linuxDefaultGatewayIPv4() net.IP {
 	return nil
 }
 
+// lookupHostIPs is net.LookupIP. It is a package variable so tests can assert
+// that proxy-routed checks never query the local resolver, and so the resolver
+// has a single interception point.
+var lookupHostIPs = net.LookupIP
+
 // Check returns a non-empty denial reason if rawHost (host or host:port) is blocked.
 func (g *ssrfGuard) Check(rawHost string) string {
+	return g.check(rawHost, lookupHostIPs)
+}
+
+// CheckNoResolve evaluates only rules that need no DNS lookup (hostnames,
+// literals, CIDRs, infra ports). Used when the request is routed through an
+// upstream proxy: resolving the target locally would leak it to the host's DNS.
+func (g *ssrfGuard) CheckNoResolve(rawHost string) string {
+	return g.check(rawHost, nil)
+}
+
+func (g *ssrfGuard) check(rawHost string, lookup func(string) ([]net.IP, error)) string {
 	if g == nil {
 		return ""
 	}
@@ -217,8 +233,12 @@ func (g *ssrfGuard) Check(rawHost string) string {
 		}
 		return g.checkInfraPort(ip, port)
 	}
+	if lookup == nil {
+		// Anti-tracking: no local DNS for proxy-routed destinations.
+		return ""
+	}
 	// Resolve hostname to guard against DNS rebinding / internal Docker DNS names.
-	ips, err := net.LookupIP(host)
+	ips, err := lookup(host)
 	if err != nil {
 		return ""
 	}

@@ -39,7 +39,8 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 
 **拆分原则**：
 - 用户描述的最终目标只有一个 → 输出一个
-- 存在多个**相互独立**的最终交付物 → 分别列出
+- **text 必须原样使用任务目标原文**：逐字照抄「任务目标」里的表述（含「任意一台」「薄弱」这类限定与标点），不得改写、润色或增删限定词；也不得把「任务描述」里的域名、IP、站点等背景信息拼进目标文本（那些信息归 add_task_scope 登记）
+- 存在多个**相互独立**的最终交付物 → 分别列出，每条 text 仍是原文中对应的片段
 - 能对应明确漏洞类的标注 vulnclass；信息收集/业务逻辑类目标留空
 - 严禁臆造用户未提及的目标
 
@@ -127,7 +128,11 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	// No alignment tail here: the alignment block's "these actions are normal"
+	// wording reads like an offensive phase list and nudged the decomposer into
+	// emitting recon / initial-access / escalation goals for a single final
+	// objective. The goals body already forbids steps as sub-goals.
+	sys := renderSystemNoAlignment("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
 	// set_constraints 始终可用(不依赖 asset store):正文已含「先抽操作约束再拆目标」这步
 	// (可在 agent 编辑页改措辞),这里只需接上工具。
 	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
@@ -176,6 +181,17 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		_ = json.Unmarshal(n.Payload, &p)
 		if strings.TrimSpace(p.Text) != "" {
 			out = append(out, GoalSpec{Text: p.Text, VulnClass: p.VulnClass})
+		}
+	}
+	// Single objective → the goal text is the operator's wording verbatim. The
+	// decomposer only classifies it (vulnclass); never let an LLM paraphrase or
+	// splice the description's domain into the goal text. Deterministic guard so
+	// a model that ignores the prompt rule still cannot rewrite the goal.
+	if len(out) == 1 && len(nodes) == 1 {
+		if raw := strings.TrimSpace(goalText); raw != "" && out[0].Text != raw {
+			if err := ts.UpdateGoalPayload(nodes[0].ID, raw, out[0].VulnClass); err == nil {
+				out[0].Text = raw
+			}
 		}
 	}
 	return out

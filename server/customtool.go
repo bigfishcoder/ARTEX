@@ -372,6 +372,9 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if err := toolguard.CheckCommandIdentity(spec.Code); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	if err := toolguard.CheckShellProfileWrite(spec.Code); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	workDir := s.m.dir
 	var sessionEnv []string
 	if tc != nil {

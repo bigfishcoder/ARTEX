@@ -337,7 +337,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  // 批量重跑本任务全部 blocked。
+  // 批量重跑本任务全部「执行出错」的意图(仅 blocked)：外因失败(模型/网络/工具异常)。
   const rerunAll = async () => {
     markRerun("__all__", true);
     try {
@@ -417,7 +417,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
-  const blocked = intents.filter((i) => i.state === "blocked");
+  // 可批量重跑的意图仅 blocked(执行出错：模型/网络/工具异常)；
+  // exhausted 由规划者消费事件后派续做/换方向，stopped 是任务完成取消或规划者终止，
+  // 批量重跑这两类会重复探测或反着来，故不进卡片(需要时仍可单条调用 rerunIntent)。
+  const rerunnable = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   // token 合计（跨全部模型），用于卡片头部总览。
@@ -869,9 +872,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </Button>
             {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
           </div>
-          {/* 范围列表 */}
+          {/* 范围列表：固定最大高度（约 5–6 行），条目多时内部滚动，避免整卡被撑长。 */}
           {scope.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto overscroll-contain pr-1">
               {scope.map((row) => (
                 <div key={row.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                   <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
@@ -985,7 +988,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div className="text-xs text-muted-foreground">{ui("screen.0ac94398d88ecd")}</div>
             </div>
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{blocked.length}</div>
+              <div className="text-2xl font-semibold tabular-nums text-red-600">{rerunnable.length}</div>
               <div className="text-xs text-muted-foreground">{ui("screen.25ec4d893a00a9")}</div>
             </div>
           </CardContent>
@@ -1011,16 +1014,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </Card>
       </div>
 
-      {/* Blocked intents — 出错/被拦(如 LLM 网络问题)的意图，可一键重跑：置回 open，
-          worker 会重新认领、从头再跑（已写回图谱的数据保留）；任务若已终态/暂停会自动复活。 */}
-      {blocked.length > 0 && (
+      {/* Rerunnable intents — 执行出错(blocked)的意图，可一键重跑：置回 open，
+          worker 会重新认领、从 transcript 续跑（已写回图谱的数据保留）；
+          任务若已终态/暂停会自动复活。按 priority 降序 + 创建时间(FIFO)处理。 */}
+      {rerunnable.length > 0 && (
         <Card className="border-red-500/30">
           <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle className="flex items-center gap-2 text-sm">
               <AlertTriangleIcon className="size-4 text-red-500" /> {ui("screen.2dc354cfa59d7b")}
               <span className="text-xs font-normal text-muted-foreground">
                 {ui("screen.b0257eb240e922")}
-                {blocked.length} {ui("screen.bd8a7397256a08")}
+                {rerunnable.length} {ui("screen.bd8a7397256a08")}
               </span>
             </CardTitle>
             <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
@@ -1029,26 +1033,38 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </Button>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            {blocked.slice(0, 20).map((i) => (
-              <div key={i.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="intent" value={i.state} />
-                <span className="min-w-0 flex-1 truncate">{i.payload}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
-                  onClick={() => void rerunOne(i.id)}
-                >
-                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
-                  {ui("screen.70defdcf7512ed")}
-                </Button>
-              </div>
-            ))}
-            {blocked.length > 20 && (
+            {rerunnable.slice(0, 20).map((i) => {
+              let title = i.payload ?? "";
+              try {
+                const p = JSON.parse(i.payload ?? "");
+                if (p?.summary) title = String(p.summary);
+                else if (p?.text) title = String(p.text);
+              } catch {
+                // payload 不是 JSON —— 直接显示原文
+              }
+              return (
+                <div key={i.id} className="flex items-center gap-2 text-sm">
+                  <StatusBadge domain="intent" value={i.state} />
+                  <span className="min-w-0 flex-1 truncate" title={title}>
+                    {title}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 shrink-0 px-2 text-xs"
+                    disabled={rerunning.has(i.id)}
+                    onClick={() => void rerunOne(i.id)}
+                  >
+                    <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
+                    {ui("screen.70defdcf7512ed")}
+                  </Button>
+                </div>
+              );
+            })}
+            {rerunnable.length > 20 && (
               <p className="text-xs text-muted-foreground">
                 {ui("screen.be83f016e96dd9")}
-                {blocked.length - 20} {ui("screen.a2e6dacd32869b")}
+                {rerunnable.length - 20} {ui("screen.a2e6dacd32869b")}
               </p>
             )}
           </CardContent>

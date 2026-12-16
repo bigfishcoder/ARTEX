@@ -32,7 +32,9 @@ services:
     restart: unless-stopped
 
   artex-app:
-    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-v0.3.39}
+    # 本地版使用自带完整工具链的桌面镜像（Dockerfile.desktop，基于 artex-sandbox），
+    # 不再依赖外部手动安装 python3 / node / playwright / nmap 等。
+    image: ${ARTEX_DESKTOP_IMAGE:-artex-desktop:dev}
     container_name: artex-app
     depends_on:
       artex-db:
@@ -43,7 +45,9 @@ services:
       ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@artex-db:5432/${POSTGRES_DB:-artex}?sslmode=disable
       # local：工具直接在容器内执行。Windows 的 Docker Desktop 没有 /dev/net/tun，
       # artex-gateway（TUN 透明网关）与 docker 模式沙箱均不可用。
-      ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-local}
+      # 固定为 local，避免 .env 的 ARTEX_SANDBOX_MODE=docker（完整版用）被误带入
+      # 导致没有 docker-socket-proxy/socket 时仍尝试连 Docker API。
+      ARTEX_SANDBOX_MODE: local
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -67,6 +71,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./skills:/app/skills
+    # Chromium（浏览器 MCP）需要共享内存；完整版沙箱容器默认 512MB（ARTEX_SANDBOX_SHM_MB）。
+    shm_size: 512m
     networks:
       - artex-v2-net
     restart: unless-stopped

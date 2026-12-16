@@ -275,6 +275,8 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
     .map((heading) => ({ heading, content: reportSection(finding.report ?? "", [heading]) }))
     .filter((item) => item.content);
   const outcome = reportSection(finding.report ?? "", ["最终结果"]);
+  const evidence = reportSection(finding.report ?? "", ["证据", "证据链", "漏洞证据"]);
+  const poc = reportSection(finding.report ?? "", ["PoC", "POC", "利用脚本", "复现脚本"]);
   const rootCause = reportSection(finding.report ?? "", ["根因分析"]);
   const remediation = reportSection(finding.report ?? "", ["修复建议"]);
 
@@ -338,6 +340,16 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
             {outcome ? <Markdown text={`## 最终结果\n\n${outcome}`} /> : null}
             {rootCause ? <Markdown text={`## 根因分析\n\n${rootCause}`} /> : null}
             {remediation ? <Markdown text={`## 修复建议\n\n${remediation}`} /> : null}
+          </div>
+        ) : null}
+        {evidence ? (
+          <div className="space-y-3 border-t pt-3">
+            <Markdown text={`## 证据\n\n${evidence}`} />
+          </div>
+        ) : null}
+        {poc ? (
+          <div className="space-y-3 border-t pt-3">
+            <Markdown text={`## PoC / 利用脚本\n\n${poc}`} />
           </div>
         ) : null}
       </CardContent>

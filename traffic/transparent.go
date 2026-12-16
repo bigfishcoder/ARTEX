@@ -1002,7 +1002,7 @@ func (g *TransparentGateway) HandleUDPPacket(srcAddr, origDst *net.UDPAddr, payl
 
 	policy := NormalizeUDPPolicy(g.backend.UDPPolicy())
 	upstream := g.backend.ResolveUpstream(src)
-	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) {
+	if policy == UDPPolicyBlock || (policy == UDPPolicyBlockOnProxy && upstream != nil) || IsBlockedUpstream(upstream) {
 		reason := "UDP 流量已被策略阻断"
 		if upstream != nil {
 			reason = "已启用出口代理，为防止真实出口 IP 泄露已阻断直连 UDP（OPSEC）"

@@ -2,7 +2,9 @@ package db
 
 import (
 	"bytes"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -310,7 +312,7 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // backend restart or crashed worker goroutine left it stuck) would otherwise spin
 // forever in the UI. Workers resume from their transcript, so reopening is safe.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, run_token=''
 WHERE exploration_id=$1 AND kind='intent' AND state='running'`, s.expID)
 	if err != nil {
 		return 0, err
@@ -327,7 +329,7 @@ WHERE exploration_id=$1 AND kind='intent' AND state='running'`, s.expID)
 // at the frontier tail behind newer 5+ intents and starve.
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL, priority=GREATEST(priority, 5)
+SET state='open', completed_at=NULL, blocked_reason=NULL, run_token='', priority=GREATEST(priority, 5)
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
 	if err != nil {
@@ -337,13 +339,20 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 	return n > 0, nil
 }
 
-// ReopenBlockedIntents flips EVERY 'blocked' intent in this exploration back to 'open'
-// (batch rerun after e.g. an LLM/network outage that blocked many at once). Returns the
-// number reopened. Workers resume from their transcripts; kept graph writes remain.
-// Priority is raised to at least 5 for the same anti-starvation reason as ReopenIntent.
+// ReopenBlockedIntents flips EVERY 'blocked' intent (run failed with an error,
+// e.g. LLM/network/tool failure) in this exploration back to 'open'. This is the
+// batch "全部重跑" backend. It deliberately does NOT cover 'exhausted' or
+// 'stopped': exhausted means the run hit its turn/time budget and the planner
+// already consumes that event to spawn a continuation or change direction —
+// auto/bulk rerunning it would duplicate work the planner owns; stopped covers
+// task-finished cancellations and planner kills, where rerunning is wrong.
+// Single-intent ReopenIntent still accepts all three for manual rescue. Returns
+// the number reopened. Workers resume from their transcripts; kept graph writes
+// remain. Priority is raised to at least 5 for the same anti-starvation reason
+// as ReopenIntent.
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL, priority=GREATEST(priority, 5)
+SET state='open', completed_at=NULL, blocked_reason=NULL, run_token='', priority=GREATEST(priority, 5)
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	if err != nil {
 		return 0, err
@@ -356,7 +365,7 @@ func (s *ExplorationStore) SetIntentState(id int64, state string) error {
 	// terminal states stamp completed_at; reopening (back to open/running) clears it.
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	_, err := s.db.Exec(`UPDATE exploration_nodes
-SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $4 THEN now() ELSE NULL END
+SET state=$1, blocked_reason=NULL, run_token='', content_version=content_version+1, completed_at = CASE WHEN $4 THEN now() ELSE NULL END
 WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, state, id, s.expID, terminal)
 	return err
 }
@@ -367,8 +376,29 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, state, id, s.expID, termin
 func (s *ExplorationStore) CompareAndSetIntentState(id int64, expected, state string) (bool, error) {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END
+SET state=$1, blocked_reason=NULL, run_token='', content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.expID, expected, terminal)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// CompareAndSetRunningIntentState is the fenced variant of CompareAndSetIntentState
+// for worker settlements: it transitions a running intent only while its run_token
+// still equals token. A stale run whose cancellation/settlement lands after the
+// intent was resumed and re-claimed (new token) changes nothing and returns false,
+// so it cannot clobber the live run's state or its terminal transition. Leaving
+// running clears run_token.
+func (s *ExplorationStore) CompareAndSetRunningIntentState(id int64, token, state string) (bool, error) {
+	if token == "" {
+		return false, fmt.Errorf("intent %d: empty run token", id)
+	}
+	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state=$1, blocked_reason=NULL, run_token='', content_version=content_version+1, completed_at = CASE WHEN $4 THEN now() ELSE NULL END
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND run_token=$5`, state, id, s.expID, terminal, token)
 	if err != nil {
 		return false, err
 	}
@@ -1136,14 +1166,18 @@ func (s *ExplorationStore) FindingIntentsTerminal() (map[int64]int64, error) {
 	return out, rows.Err()
 }
 
-// Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
+// Frontier returns open intents ordered by effective priority desc then id (FIFO
+// tiebreak). Effective priority adds a waiting-age bonus (+1 per full 30 minutes
+// spent open, capped at +4) on top of the stored priority, so a planner that keeps
+// issuing higher-priority intents cannot starve older low-priority ones forever.
 func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND state='open'
-ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
+ORDER BY priority + LEAST(4, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - updated_at)) / 1800)::int)) DESC, id ASC
+LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,15 +1207,59 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 	return exists, err
 }
 
-// ClaimIntent atomically moves an open intent to running. Returns true if claimed.
-func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID)
+// NewRunToken returns a fresh per-claim fencing token. Every claim writes a
+// distinct token into exploration_nodes.run_token; the run that owns it passes
+// it to every running->* transition, so a stale run (e.g. its delayed pause
+// rollback or settlement finishing after the intent was re-claimed on resume)
+// can never overwrite the newer run's state.
+func NewRunToken() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ClaimIntentRun atomically moves an open intent to running under one concrete
+// run identified by token (see NewRunToken). Returns true if claimed.
+func (s *ExplorationStore) ClaimIntentRun(id int64, owner, token string) (bool, error) {
+	if token == "" {
+		return false, fmt.Errorf("claim intent %d: empty run token", id)
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, run_token=$2
+WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open'`, owner, token, id, s.expID)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// StartPausedIntentRun moves a paused intent directly to running under a new
+// run token (human-message continuation path). The token fences later writes
+// exactly like a claimed intent.
+func (s *ExplorationStore) StartPausedIntentRun(id int64, owner, token string) (bool, error) {
+	if token == "" {
+		return false, fmt.Errorf("start paused intent %d: empty run token", id)
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, run_token=$2
+WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='paused'`, owner, token, id, s.expID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ClaimIntent atomically moves an open intent to running with a generated run
+// token. Kept for callers that do not fence later transitions (control paths,
+// tests); the engine claims through ClaimIntentRun so its settlements are fenced.
+func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
+	token, err := NewRunToken()
+	if err != nil {
+		return false, err
+	}
+	return s.ClaimIntentRun(id, owner, token)
 }
 
 // Stats returns node counts grouped by kind (for dashboard).

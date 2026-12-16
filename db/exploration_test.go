@@ -323,6 +323,16 @@ func TestReopenIntentRestoresDefaultPriority(t *testing.T) {
 		}
 		return id
 	}
+	newInState := func(prio int, state string) int64 {
+		id, err := es.AddIntent(map[string]any{"summary": "x"}, prio, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := es.SetNodeState(id, state); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
 	wantOpen := func(id int64, wantPrio int) {
 		t.Helper()
 		n, err := es.GetNode(id)
@@ -346,14 +356,28 @@ func TestReopenIntentRestoresDefaultPriority(t *testing.T) {
 	}
 	wantOpen(high, 8)
 
-	// ReopenBlockedIntents: low raised, high preserved.
+	// ReopenBlockedIntents: batch rerun reopens ONLY blocked (execution error);
+	// exhausted is planner-owned (it spawns continuations) and stopped covers
+	// task-finished cancels / planner kills, so both are left untouched. Low
+	// priority raised to 5, high preserved.
 	bulkLow := newBlocked(2, "")
 	bulkHigh := newBlocked(7, "")
+	exhausted := newInState(6, "exhausted")
+	stopped := newInState(9, "stopped")
+	done := newInState(8, "done")
 	if n, err := es.ReopenBlockedIntents(); err != nil || n != 2 {
 		t.Fatalf("reopen blocked: n=%d err=%v", n, err)
 	}
 	wantOpen(bulkLow, 5)
 	wantOpen(bulkHigh, 7)
+	for _, tc := range []struct {
+		id    int64
+		state string
+	}{{exhausted, "exhausted"}, {stopped, "stopped"}, {done, "done"}} {
+		if st, _ := es.GetNode(tc.id); st == nil || st.State != tc.state {
+			t.Fatalf("node %d was wrongly reopened: want state %s, got %+v", tc.id, tc.state, st)
+		}
+	}
 
 	// ReopenIntentsByBlockedReason: reason-scoped reopen raises priority too.
 	quota := newBlocked(3, IntentBlockedLLMQuota)
@@ -361,4 +385,69 @@ func TestReopenIntentRestoresDefaultPriority(t *testing.T) {
 		t.Fatalf("reopen by reason: n=%d err=%v", n, err)
 	}
 	wantOpen(quota, 5)
+}
+
+// TestStaleRunTokenCannotClobberNewClaim reproduces the proxy-pause/resume race:
+// run A claims with token t1; a pause bulk-reset returns the intent to open; run B
+// claims with t2; run A's delayed rollback or settlement must be a no-op and leave
+// run B's running row (and its token) intact.
+func TestStaleRunTokenCannotClobberNewClaim(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("test", "run token fencing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	es := d.Exploration(expID)
+
+	id, err := es.AddIntent(map[string]any{"summary": "fenced intent"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := NewRunToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := NewRunToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := es.ClaimIntentRun(id, "worker-a", t1); err != nil || !ok {
+		t.Fatalf("claim run A: ok=%v err=%v", ok, err)
+	}
+	// Proxy pause bulk-reopens running intents.
+	if n, err := es.ResetRunningIntents(); err != nil || n != 1 {
+		t.Fatalf("reset running: n=%d err=%v", n, err)
+	}
+	if ok, err := es.ClaimIntentRun(id, "worker-b", t2); err != nil || !ok {
+		t.Fatalf("claim run B: ok=%v err=%v", ok, err)
+	}
+
+	// Stale run A's delayed pause rollback / blocked settlement must not stick.
+	if ok, err := es.CompareAndSetRunningIntentState(id, t1, "open"); err != nil || ok {
+		t.Fatalf("stale rollback must be a no-op: ok=%v err=%v", ok, err)
+	}
+	if ok, err := es.SetIntentBlockedReasonForRun(id, t1, "stale"); err != nil || ok {
+		t.Fatalf("stale blocked must be a no-op: ok=%v err=%v", ok, err)
+	}
+	node, err := es.GetNode(id)
+	if err != nil || node == nil {
+		t.Fatalf("get node: %v", err)
+	}
+	if node.State != "running" || node.Owner != "worker-b" {
+		t.Fatalf("run B's claim clobbered: state=%s owner=%s", node.State, node.Owner)
+	}
+
+	// Run B can still settle normally.
+	if ok, err := es.CompareAndSetRunningIntentState(id, t2, "done"); err != nil || !ok {
+		t.Fatalf("run B settle: ok=%v err=%v", ok, err)
+	}
+	if node, err = es.GetNode(id); err != nil || node == nil || node.State != "done" {
+		t.Fatalf("after settle: node=%+v err=%v", node, err)
+	}
 }

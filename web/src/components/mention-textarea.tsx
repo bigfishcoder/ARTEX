@@ -17,15 +17,54 @@ type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"
   value: string;
   onValueChange: (value: string) => void;
   inputGroup?: boolean;
+  // onFiles：接住从剪贴板粘贴 / 拖拽进来的文件（图片、附件），交给调用方的上传逻辑。
+  // 传了它才启用粘贴与拖拽；不传则完全是普通文本域。
+  onFiles?: (files: File[]) => void;
 };
 
-export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
+// pastedFiles 从 paste 事件里抽出文件：截图（剪贴板里的 image）拿到的是无扩展名的
+// "image.png" 之类，补个按 MIME 推断的文件名，后端落盘/展示才不会是无名文件。
+function pastedFiles(e: React.ClipboardEvent<HTMLTextAreaElement>): File[] {
+  const dt = e.clipboardData;
+  if (!dt) return [];
+  const out: File[] = [];
+  for (const item of Array.from(dt.items)) {
+    if (item.kind !== "file") continue;
+    const f = item.getAsFile();
+    if (!f) continue;
+    if (!f.name || f.name === "image.png") {
+      const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const named = new File([f], `粘贴图片-${Date.now()}.${ext}`, { type: f.type });
+      out.push(named);
+    } else {
+      out.push(f);
+    }
+  }
+  // 有些浏览器粘贴截图时 items 为空但 files 有值，兜底再取一次。
+  if (out.length === 0 && dt.files && dt.files.length > 0) {
+    out.push(...Array.from(dt.files));
+  }
+  return out;
+}
+
+export function MentionTextarea({
+  value,
+  onValueChange,
+  onKeyDown,
+  className,
+  inputGroup,
+  disabled,
+  onFiles,
+  ...props
+}: Props) {
   const { t } = useTranslation();
   const textarea = React.useRef<HTMLTextAreaElement>(null);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
   const [cursor, setCursor] = React.useState<number | null>(null);
   const [dismissed, setDismissed] = React.useState(false);
+  const [dragging, setDragging] = React.useState(false);
+  const dragDepth = React.useRef(0);
   const [activeIndex, setActiveIndex] = React.useState(0);
   const [result, setResult] = React.useState<{
     key: string;
@@ -192,12 +231,50 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
               ref={textarea}
               value={value}
               disabled={disabled}
-              className={className}
+              className={cn(className, dragging && onFiles && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background")}
               aria-label={props["aria-label"] ?? t("mention.messageLabel")}
               aria-autocomplete="list"
               aria-controls={open ? listId : undefined}
               aria-expanded={open}
               aria-activedescendant={open && count ? `${listId}-${Math.min(activeIndex, count - 1)}` : undefined}
+              onDragEnter={(e) => {
+                if (!onFiles) return;
+                if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+                  e.preventDefault();
+                  dragDepth.current += 1;
+                  setDragging(true);
+                }
+              }}
+              onDragOver={(e) => {
+                if (!onFiles) return;
+                if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                }
+              }}
+              onDragLeave={() => {
+                if (!onFiles) return;
+                dragDepth.current = Math.max(0, dragDepth.current - 1);
+                if (dragDepth.current === 0) setDragging(false);
+              }}
+              onDrop={(e) => {
+                if (!onFiles) return;
+                if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+                  e.preventDefault();
+                  dragDepth.current = 0;
+                  setDragging(false);
+                  const files = Array.from(e.dataTransfer.files ?? []);
+                  if (files.length > 0) onFiles(files);
+                }
+              }}
+              onPaste={(e) => {
+                if (!onFiles) return;
+                const files = pastedFiles(e);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  onFiles(files);
+                }
+              }}
               onChange={(event) => {
                 pendingKeyboardIndex.current = null;
                 onValueChange(event.target.value);

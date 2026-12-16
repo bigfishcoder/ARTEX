@@ -1031,6 +1031,18 @@ export interface Settings {
   browser_screenshot_timestamp_enabled?: boolean;
   /** 是否向 Agent 注入统一 OPSEC 准则。默认关闭。 */
   opsec_enabled?: boolean;
+  /** 可控隐匿：仅改写表现层浏览器身份并按 host 节律发送，默认关闭。 */
+  stealth_enabled?: boolean;
+  stealth_min_interval_ms?: number;
+  stealth_jitter_ms?: number;
+  /** 浏览器时区对齐：IANA 名称（如 America/New_York），空串=保留系统默认。 */
+  stealth_browser_timezone?: string;
+  /** 反取证：任务/会话结束时清理本地运行痕迹（保留流量库、findings、evidence 与报告）。默认开启。 */
+  forensics_cleanup_on_finish?: boolean;
+  /** 反取证：每条 shell 命令结束后即时清理该命令在隔离 TMPDIR 中新建的临时文件。默认关闭。 */
+  forensics_inline_cleanup?: boolean;
+  /** 模型思考过程与面向用户的回复一律使用简体中文。默认开启。 */
+  chinese_output_enabled?: boolean;
   credential_agent_enabled: boolean;
   credential_traffic_binding: boolean;
   task_intelligence_enabled: boolean; // 默认开启；关闭不注入情报工具或提示

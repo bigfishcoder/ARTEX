@@ -61,6 +61,17 @@ func randomUserAgent(source io.Reader) string {
 	return userAgents[index.Int64()]
 }
 
+// KnownUserAgents returns a copy of the fixed browser UA samples.
+func KnownUserAgents() []string {
+	return append([]string(nil), userAgents[:]...)
+}
+
+// IsKnownUserAgent reports whether ua is one of the fixed browser samples.
+func IsKnownUserAgent(ua string) bool {
+	_, ok := profileFor(ua)
+	return ok
+}
+
 // DefaultUserAgent is the stable desktop Chrome identity the proxy falls back
 // to when a client identifies itself as a scripting tool.
 func DefaultUserAgent() string { return userAgents[0] }

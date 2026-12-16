@@ -26,6 +26,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useRouter } from "next/navigation";
+import { useTranslation } from "react-i18next";
+
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
@@ -50,6 +53,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
+import { statusMeta, toneClasses, toneDot } from "@/lib/status";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
@@ -58,10 +62,12 @@ import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
   Activity,
   ChatAttachment,
+  Finding,
   IntentAsset,
   Session,
   SessionStatus,
   SessionTokenUsage,
+  Severity,
   TaskLLMResolution,
   TaskLLMResolutions,
   TaskNode,
@@ -344,6 +350,94 @@ function refIds(ids: string[]): string {
   return ids.map((id) => `#${id}`).join(" ");
 }
 
+// FindingRef is one漏洞 produced by (or attached to) a worker session. It is
+// resolved from the task findings list plus the intent --yields--> finding edge,
+// so the session row can show which漏洞 this worker 打出来了.
+type FindingRef = {
+  id: string; // findings 表行 id（详情页 /function/findings/detail?id=<id> 的句柄）
+  name: string;
+  severity: Severity;
+};
+
+// compactNumber renders a comma-separated id list as "1 4 7" / "3 5 +2".
+function compactNumber(ids: string[]): string {
+  const sorted = [...ids].sort((a, b) => Number(a) - Number(b));
+  if (sorted.length <= 2) return sorted.join(" ");
+  return `${sorted.slice(0, 2).join(" ")} +${sorted.length - 2}`;
+}
+
+// FindingsBadge marks a worker session that produced漏洞. 颜色跟随严重度最高的一项
+// （rose 严重 / red 高危 / amber 中危 / slate 低危），点击直达漏洞详情。
+function FindingsBadge({
+  refs,
+  taskId,
+  className,
+}: {
+  refs: FindingRef[];
+  taskId: string;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const { ui } = useUITranslation();
+  const router = useRouter();
+  if (!refs.length) return null;
+  // 同一 worker 可能产出多个漏洞：编号按 findings id 升序，颜色取最严重的那个。
+  const order: Severity[] = ["critical", "high", "medium", "low"];
+  const worst = [...refs].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))[0].severity;
+  const first = refs[0];
+  const href = `/function/findings/detail?id=${first.id}${taskId ? `&context_task=${taskId}` : ""}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* 行本身是 <button>，此处用 span 承载点击，stopPropagation 避免触发选中会话。 */}
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            e.stopPropagation();
+            router.push(href);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              router.push(href);
+            }
+          }}
+          className={cn(
+            "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border px-1 py-0.5 text-[10px] font-medium tabular-nums transition-opacity hover:opacity-80",
+            toneClasses[statusMeta("severity", worst, t).tone],
+            className,
+          )}
+          aria-label={ui("taskWorkers.findingBadgeTitle", {
+            count: String(refs.length),
+            name: first.name || `#${first.id}`,
+          })}
+        >
+          <ShieldAlertIcon className="size-2.5" />
+          {ui("taskWorkers.findingBadge", { ids: compactNumber(refs.map((r) => r.id)) })}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="right" align="start" className="max-w-xs">
+        <div className="flex flex-col gap-1.5">
+          <div className="text-xs text-muted-foreground">
+            {ui("taskWorkers.findingBadgeTitle", { count: String(refs.length), name: "" })}
+          </div>
+          {refs.map((r) => (
+            <div key={r.id} className="flex min-w-0 items-start gap-1.5">
+              <span className={cn("mt-1 size-1.5 shrink-0 rounded-full", toneDot[statusMeta("severity", r.severity, t).tone])} />
+              <div className="min-w-0">
+                <div className="font-mono text-[11px] tabular-nums text-muted-foreground">#{r.id}</div>
+                <div className="break-words text-xs">{r.name || r.severity}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 // 徽标里最多列 2 个 id（按编号降序，优先显示最近的上游意图），其余折叠成 +N。
 function badgeIds(ids: string[]): string {
   const sorted = [...ids].sort((a, b) => Number(b) - Number(a));
@@ -351,38 +445,25 @@ function badgeIds(ids: string[]): string {
   return `${refIds(sorted.slice(0, 2))} +${sorted.length - 2}`;
 }
 
-type IntentLineageMeta = { fromIntents: string[]; parents: string[]; yields: string[] };
+type IntentLineageMeta = { fromIntents: string[]; parents: string[] };
 
-function IntentLineageBadges({ lineage, compact }: { lineage: IntentLineageMeta; compact?: boolean }) {
+function IntentLineageBadges({ lineage }: { lineage: IntentLineageMeta }) {
   const { ui } = useUITranslation();
-  const { fromIntents, parents, yields } = lineage;
-  if (!fromIntents.length && !yields.length) return null;
+  const { fromIntents, parents } = lineage;
+  if (!fromIntents.length) return null;
   const sortedFrom = [...fromIntents].sort((a, b) => Number(b) - Number(a));
-  const sortedYields = [...yields].sort((a, b) => Number(b) - Number(a));
   return (
-    <>
-      {sortedFrom.length > 0 && (
-        <span
-          className="shrink-0 rounded border border-violet-500/40 bg-violet-500/10 px-1 py-0.5 text-[10px] font-medium tabular-nums text-violet-700 dark:text-violet-300"
-          title={[
-            ui("taskWorkers.continuesFrom", { ids: refIds(sortedFrom) }),
-            parents.length > 0 ? ui("taskWorkers.continuesVia", { facts: refIds(parents) }) : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        >
-          {ui("taskWorkers.continuesBadge", { ids: badgeIds(fromIntents) })}
-        </span>
-      )}
-      {!compact && sortedYields.length > 0 && (
-        <span
-          className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
-          title={ui("taskWorkers.yieldsTitle", { ids: refIds(sortedYields) })}
-        >
-          {ui("taskWorkers.yieldsBadge", { ids: badgeIds(yields) })}
-        </span>
-      )}
-    </>
+    <span
+      className="shrink-0 rounded border border-violet-500/40 bg-violet-500/10 px-1 py-0.5 text-[10px] font-medium tabular-nums text-violet-700 dark:text-violet-300"
+      title={[
+        ui("taskWorkers.continuesFrom", { ids: refIds(sortedFrom) }),
+        parents.length > 0 ? ui("taskWorkers.continuesVia", { facts: refIds(parents) }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    >
+      {ui("taskWorkers.continuesBadge", { ids: badgeIds(fromIntents) })}
+    </span>
   );
 }
 
@@ -391,6 +472,8 @@ function SessionItem({
   active,
   displayTitle,
   lineage,
+  findingRefs,
+  taskId,
   hasPending,
   unread,
   onClick,
@@ -402,6 +485,8 @@ function SessionItem({
   active: boolean;
   displayTitle: string;
   lineage?: IntentLineageMeta;
+  findingRefs?: FindingRef[];
+  taskId: string;
   hasPending?: boolean;
   unread?: number;
   onClick: () => void;
@@ -438,6 +523,7 @@ function SessionItem({
         className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-left text-sm"
       >
         {icon ?? <span className="size-3.5 shrink-0" />}
+        {findingRefs && findingRefs.length > 0 && <FindingsBadge refs={findingRefs} taskId={taskId} />}
         {s.intent_id && (
           <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
             #{s.intent_id}
@@ -642,7 +728,7 @@ export function SessionsTab({
   const [uploading, setUploading] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  async function pickFiles(files: FileList | null) {
+  async function pickFiles(files: FileList | File[] | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
     try {
@@ -1149,7 +1235,30 @@ export function SessionsTab({
     };
   }, [taskId]);
 
-  // ── worker (intent) session list — paged, poll first page lightly ───────────────
+  // 任务的漏洞列表：用于在会话/意图行标注「这个 worker 打出了哪些漏洞」。
+  // 结果端点已带 intent_id（=产出该漏洞的意图）与 finding_id（详情页句柄），
+  // 直接按 intent_id 归组即可，无需另拉血缘图。轮询与意图列表同步刷新。
+  const [findings, setFindings] = React.useState<Finding[]>([]);
+  React.useEffect(() => {
+    let active = true;
+    setFindings([]);
+    const load = () =>
+      api
+        .findings(taskId)
+        .then((list) => {
+          if (active) setFindings(list);
+        })
+        .catch(() => {
+          // 下一轮轮询重试；漏洞徽标消失不影响会话使用。
+        });
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [taskId]);
+
   React.useEffect(() => {
     let active = true;
     firstIntentsRef.current = [];
@@ -1232,6 +1341,33 @@ export function SessionsTab({
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
   const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
 
+  // intent_id -> 该意图产出的漏洞。关联走两条可用线索：
+  //  1) 意图的 yields（下游节点 id，含 finding 节点）→ 匹配 finding 的节点 id（f.id）；
+  //  2) 结果 DTO 若带 intent_id 则直接用（当前任务内列表不带 intent_id，留作兼容）。
+  // ref.id 用 finding 行 id（f.finding_id）作为详情页句柄。
+  const findingsByIntent = React.useMemo(() => {
+    // 节点 id -> 产出它的意图 id（来自所有意图的 yields）
+    const nodeToIntent = new Map<string, string>();
+    for (const node of allIntents) {
+      for (const yid of node.yields ?? []) nodeToIntent.set(yid, node.id);
+    }
+    const map = new Map<string, FindingRef[]>();
+    for (const f of findings) {
+      const fid = f.finding_id;
+      if (!fid) continue;
+      const intentId = f.intent_id || nodeToIntent.get(f.id);
+      if (!intentId) continue;
+      const ref: FindingRef = { id: fid, name: f.name || f.vulnclass || f.summary || "", severity: f.severity };
+      const cur = map.get(intentId);
+      if (cur) {
+        if (!cur.some((r) => r.id === ref.id)) cur.push(ref);
+      } else {
+        map.set(intentId, [ref]);
+      }
+    }
+    return map;
+  }, [allIntents, findings]);
+
   // For each worker session (intent), derive the display title from the intent
   // payload summary. Also store the full TaskNode for the hover-JSON tooltip.
   const sessionMeta = React.useMemo(() => {
@@ -1244,7 +1380,6 @@ export function SessionsTab({
         deleteReason: string;
         fromIntents: string[];
         parents: string[];
-        yields: string[];
       }
     >();
     for (const node of allIntents) {
@@ -1270,7 +1405,6 @@ export function SessionsTab({
         deleteReason,
         fromIntents: node.from_intents ?? [],
         parents: node.parents ?? [],
-        yields: node.yields ?? [],
       });
     }
     return map;
@@ -1791,6 +1925,7 @@ export function SessionsTab({
                     </div>
                     {items.map((s) => {
                       const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
+                      const findingRefs = s.role === "worker" && s.intent_id ? findingsByIntent.get(s.intent_id) : undefined;
                       return (
                         <SessionItem
                           key={s.id}
@@ -1798,6 +1933,8 @@ export function SessionsTab({
                           active={s.id === activeId}
                           displayTitle={meta?.title ?? s.title}
                           lineage={meta}
+                          findingRefs={findingRefs}
+                          taskId={taskId}
                           hasPending={hasPendingForSession(s)}
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
@@ -2079,6 +2216,7 @@ export function SessionsTab({
                       e.preventDefault();
                       send();
                     }}
+                    onFiles={(files) => void pickFiles(files)}
                     className="max-h-36 min-h-9 overflow-y-auto"
                   />
                   <InputGroupAddon align="block-end">

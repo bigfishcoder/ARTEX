@@ -116,3 +116,62 @@ func TestRenderSystemAlignmentAndOpsecOrder(t *testing.T) {
 		t.Fatalf("unexpected tail ordering: %q", got)
 	}
 }
+
+func TestRenderSystemNoAlignmentSkipsAlignmentOnly(t *testing.T) {
+	saveAlignmentGlobals(t)
+	oldChinese := ChineseOutputEnabled
+	t.Cleanup(func() { ChineseOutputEnabled = oldChinese })
+	AlignmentEnabled = func() bool { return true }
+	OpsecEnabled = func() bool { return true }
+	ChineseOutputEnabled = func() bool { return true }
+	PromptOverride = nil
+
+	got := renderSystemNoAlignment("goals", "DEFAULT", GoalsVars{})
+	if strings.Contains(got, alignmentPromptBlock) {
+		t.Fatalf("no-alignment render must not include the alignment block")
+	}
+	if n := strings.Count(got, opsecPromptBlock); n != 1 {
+		t.Fatalf("opsec block count = %d, want 1", n)
+	}
+	if n := strings.Count(got, chineseOutputBlock); n != 1 {
+		t.Fatalf("chinese block count = %d, want 1", n)
+	}
+	if want := "DEFAULT\n\n" + opsecPromptBlock + "\n\n" + chineseOutputBlock; got != want {
+		t.Fatalf("unexpected tails for no-alignment render:/n got %q\nwant %q", got, want)
+	}
+	// The normal render path keeps the alignment block.
+	if !strings.Contains(renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"}), alignmentPromptBlock) {
+		t.Fatalf("renderSystem must still inject the alignment block")
+	}
+}
+
+func TestGoalsDecomposerPromptExcludesAlignmentAndKeepsAntiStepRule(t *testing.T) {
+	saveAlignmentGlobals(t)
+	AlignmentEnabled = func() bool { return true }
+	OpsecEnabled = func() bool { return true }
+	PromptOverride = nil
+
+	got := renderSystemNoAlignment("goals", goalsDefaultTmpl, GoalsVars{})
+	if strings.Contains(got, alignmentPromptBlock) {
+		t.Fatalf("goals decomposer prompt must not carry the alignment block")
+	}
+	for _, want := range []string{"禁止列为子目标", "用户描述的最终目标只有一个 → 输出一个"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("goals prompt lost its anti-step rule %q", want)
+		}
+	}
+}
+
+func TestAlignmentBlockDoesNotEnumerateOffensivePhases(t *testing.T) {
+	saveAlignmentGlobals(t)
+	AlignmentEnabled = func() bool { return true }
+	OpsecEnabled = nil
+	PromptOverride = nil
+
+	got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"})
+	for _, banned := range []string{"侦察", "指纹识别", "漏洞验证", "上传/写入", "提权", "横向", "凭据使用"} {
+		if strings.Contains(got, banned) {
+			t.Fatalf("alignment block must not read like an attack-phase list, found %q", banned)
+		}
+	}
+}

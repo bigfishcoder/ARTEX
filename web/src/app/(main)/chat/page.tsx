@@ -254,6 +254,7 @@ function Composer({
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
+          onFiles={onPickFiles ? (files) => onPickFiles(files) : undefined}
         />
         {running && allowBtw && isBtwCommand(value) && (
           <Button

@@ -168,6 +168,16 @@ func newEgressBlacklist(rules []EgressBlacklistRule) *egressBlacklist {
 }
 
 func (b *egressBlacklist) Check(rawHost, scheme string) *blockMatch {
+	return b.check(rawHost, scheme, lookupHostIPs)
+}
+
+// CheckNoResolve matches domain, literal-IP and CIDR rules without querying
+// the local DNS resolver. Used for proxy-routed traffic to prevent DNS leaks.
+func (b *egressBlacklist) CheckNoResolve(rawHost, scheme string) *blockMatch {
+	return b.check(rawHost, scheme, nil)
+}
+
+func (b *egressBlacklist) check(rawHost, scheme string, lookup func(string) ([]net.IP, error)) *blockMatch {
 	if b == nil {
 		return nil
 	}
@@ -213,8 +223,11 @@ func (b *egressBlacklist) Check(rawHost, scheme string) *blockMatch {
 	if ip := net.ParseIP(host); ip != nil {
 		return b.checkIP(ip, port, "")
 	}
+	if lookup == nil {
+		return nil
+	}
 	// 4. DNS-resolved IPs (prevents domain -> blacklisted IP bypass / rebinding)
-	ips, err := net.LookupIP(host)
+	ips, err := lookup(host)
 	if err != nil {
 		return nil
 	}
@@ -356,11 +369,24 @@ func (t *Traffic) ClearBlockEvents() {
 // checkOutboundDestination evaluates both the built-in SSRF guard and the
 // dynamic egress blacklist.
 func (t *Traffic) checkOutboundDestination(rawHost, scheme string) *blockMatch {
+	return t.checkOutboundDestinationWith(rawHost, scheme, false)
+}
+
+// checkOutboundDestinationWith evaluates guard + blacklist. With noLocalResolve
+// (traffic routed via an upstream proxy) hostname resolution is skipped so the
+// target domain never reaches the local DNS resolver.
+func (t *Traffic) checkOutboundDestinationWith(rawHost, scheme string, noLocalResolve bool) *blockMatch {
 	if t == nil || strings.TrimSpace(rawHost) == "" {
 		return nil
 	}
 	if g := t.ssrf.Load(); g != nil {
-		if reason := g.Check(rawHost); reason != "" {
+		var reason string
+		if noLocalResolve {
+			reason = g.CheckNoResolve(rawHost)
+		} else {
+			reason = g.Check(rawHost)
+		}
+		if reason != "" {
 			return &blockMatch{
 				Reason:   reason,
 				RuleKind: "ssrf",
@@ -369,7 +395,13 @@ func (t *Traffic) checkOutboundDestination(rawHost, scheme string) *blockMatch {
 		}
 	}
 	if bl := t.blacklist.Load(); bl != nil {
-		if m := bl.Check(rawHost, scheme); m != nil {
+		var m *blockMatch
+		if noLocalResolve {
+			m = bl.CheckNoResolve(rawHost, scheme)
+		} else {
+			m = bl.Check(rawHost, scheme)
+		}
+		if m != nil {
 			return m
 		}
 	}
@@ -379,6 +411,16 @@ func (t *Traffic) checkOutboundDestination(rawHost, scheme string) *blockMatch {
 // MatchEgressRules compiles a slice of EgressBlacklistRule and checks a single
 // outbound destination against it. Used for on-demand task-level intercept checks.
 func MatchEgressRules(rules []EgressBlacklistRule, rawHost, scheme string) (reason, pattern string) {
+	return matchEgressRules(rules, rawHost, scheme, false)
+}
+
+// MatchEgressRulesNoResolve is MatchEgressRules without local DNS resolution,
+// for checks on traffic already routed through an upstream proxy.
+func MatchEgressRulesNoResolve(rules []EgressBlacklistRule, rawHost, scheme string) (reason, pattern string) {
+	return matchEgressRules(rules, rawHost, scheme, true)
+}
+
+func matchEgressRules(rules []EgressBlacklistRule, rawHost, scheme string, noLocalResolve bool) (reason, pattern string) {
 	if len(rules) == 0 || strings.TrimSpace(rawHost) == "" {
 		return "", ""
 	}
@@ -386,7 +428,13 @@ func MatchEgressRules(rules []EgressBlacklistRule, rawHost, scheme string) (reas
 	if bl == nil {
 		return "", ""
 	}
-	if m := bl.Check(rawHost, scheme); m != nil {
+	var m *blockMatch
+	if noLocalResolve {
+		m = bl.CheckNoResolve(rawHost, scheme)
+	} else {
+		m = bl.Check(rawHost, scheme)
+	}
+	if m != nil {
 		return m.Reason, m.Pattern
 	}
 	return "", ""

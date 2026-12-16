@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+#
+# ARTEX 本地版（local 模式）镜像：docker-compose.desktop.yml 专用。
+#
+# 与 Dockerfile（完整版主镜像，只装 curl/ca-certificates）的区别：
+#   local 模式没有独立沙箱容器，工具直接在 artex 容器内执行，所以主镜像必须
+#   自带完整工具链。这里直接以沙箱镜像 ruoji6/artex-sandbox 为基底（python3 /
+#   node / playwright-mcp + Chromium / nmap(+cap_net_raw) / git / jq / dig / nc 等），
+#   再叠加 ARTEX 主程序，无需联网重新下载工具。
+#
+# 构建：
+#   ARTEX_DOCKERFILE=Dockerfile.desktop ./build-image.sh artex-desktop:dev
+#   （脚本会先用 -tags embedui 编译 dist/amd64/artex）
+#
+# 启动：docker compose -f docker-compose.desktop.yml up -d
+FROM ruoji6/artex-sandbox:v0.3.39
+ARG TARGETARCH=amd64
+
+# 基底镜像是非 root 的 sandbox 用户；主服务需要写 /app 与挂载的 /app/data。
+USER root
+WORKDIR /app
+
+COPY dist/${TARGETARCH}/artex /app/artex
+COPY start.sh /app/start.sh
+RUN chmod +x /app/artex /app/start.sh
+COPY skills/ /app/skills/
+
+VOLUME ["/app/data"]
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]

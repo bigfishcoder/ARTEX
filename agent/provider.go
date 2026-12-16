@@ -311,7 +311,11 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	}
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	if c.Format == FormatGemini {
-		return newGeminiProvider(c, client)
+		p, err := newGeminiProvider(c, client)
+		if err != nil {
+			return nil, err
+		}
+		return withChineseOutputGuard(p), nil
 	}
 	lc := llm.Config{
 		Format:     c.Format,
@@ -338,6 +342,10 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	if err != nil {
 		return nil, err
 	}
+	// 语言兜底：即便某条请求没带 System（第三方包装、旁路问答等），也在首条消息前
+	// 注入同一语言约束，让思考与回复都保持中文。放在所有装饰器最内层，其它包装仍
+	// 看到原始请求。
+	p = withChineseOutputGuard(p)
 	// Only the OpenAI chat-completions body replays reasoning_content verbatim;
 	// Anthropic drops old thinking server-side and Gemini only reuses thinking
 	// blocks for thought signatures. ARTEX_TRIM_STALE_THINKING=0/false/off

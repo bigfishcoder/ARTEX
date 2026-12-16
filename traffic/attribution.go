@@ -26,10 +26,49 @@ type SourceIdentity struct {
 type SourceResolver func(srcIP string) (SourceIdentity, bool)
 
 // TaskBlacklistChecker evaluates task-scoped egress rules for a attributed task.
-// Returning a non-empty reason blocks the request.
-type TaskBlacklistChecker func(taskID, rawHost, scheme string) (reason, pattern string)
+// Returning a non-empty reason blocks the request. noLocalResolve is true when
+// the source is routed via an upstream proxy and checks must not query the
+// local DNS resolver.
+type TaskBlacklistChecker func(taskID, rawHost, scheme string, noLocalResolve bool) (reason, pattern string)
 
-const proxyContextUserPrefix = "artexctx_"
+const (
+	proxyContextUserPrefix = "artexctx_"
+	proxyContextPassword   = "x"
+)
+
+// proxyContextUser encodes the attribution tag that both the proxy URL userinfo
+// and the Proxy-Authorization header carry, so both encoders can never drift.
+func proxyContextUser(id SourceIdentity) (string, bool) {
+	q := url.Values{}
+	if id.Scope != "" {
+		q.Set("sc", id.Scope)
+	}
+	if id.OwnerID != "" {
+		q.Set("ow", id.OwnerID)
+	}
+	if id.SessionID != "" {
+		q.Set("sid", id.SessionID)
+	}
+	if id.IntentID > 0 {
+		q.Set("iid", strconv.FormatInt(id.IntentID, 10))
+	}
+	if len(q) == 0 {
+		return "", false
+	}
+	return proxyContextUserPrefix + q.Encode(), true
+}
+
+// ProxyAuthorizationHeader returns the Proxy-Authorization value carrying the
+// same attribution tag FormatProxyContextURL embeds as URL userinfo. Callers
+// that cannot put credentials in a proxy URL (Chromium rejects userinfo in
+// --proxy-server) inject this header instead.
+func ProxyAuthorizationHeader(id SourceIdentity) string {
+	user, ok := proxyContextUser(id)
+	if !ok {
+		return ""
+	}
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+proxyContextPassword))
+}
 
 // FormatProxyContextURL embeds a fine-grained observability tag (session_id /
 // intent_id / host-side scope+owner) as HTTP Basic Proxy-Authorization userinfo.
@@ -48,33 +87,23 @@ func FormatProxyContextURL(baseProxyURL string, id SourceIdentity) string {
 	if u.User != nil {
 		return baseProxyURL
 	}
-	q := url.Values{}
-	if id.Scope != "" {
-		q.Set("sc", id.Scope)
-	}
-	if id.OwnerID != "" {
-		q.Set("ow", id.OwnerID)
-	}
-	if id.SessionID != "" {
-		q.Set("sid", id.SessionID)
-	}
-	if id.IntentID > 0 {
-		q.Set("iid", strconv.FormatInt(id.IntentID, 10))
-	}
-	if len(q) == 0 {
+	user, ok := proxyContextUser(id)
+	if !ok {
 		return baseProxyURL
 	}
-	u.User = url.UserPassword(proxyContextUserPrefix+q.Encode(), "x")
+	u.User = url.UserPassword(user, proxyContextPassword)
 	return u.String()
 }
 
 // parseAndStripProxyContext extracts our internal Proxy-Authorization context
-// tag (if present) and deletes the header so it is never forwarded to targets.
+// tag (if present) and always deletes the Proxy-Authorization header: it is
+// hop-by-hop and must never reach the target, even when malformed or carrying
+// unrelated proxy credentials.
 func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
 	if h == nil {
 		return SourceIdentity{}, "", false
 	}
-	raw := strings.TrimSpace(h.Get("Proxy-Authorization"))
+	raw := strings.TrimSpace(stripHeaderFold(h, "Proxy-Authorization"))
 	if raw == "" {
 		return SourceIdentity{}, "", false
 	}
@@ -89,8 +118,6 @@ func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
 	if !ok || !strings.HasPrefix(user, proxyContextUserPrefix) {
 		return SourceIdentity{}, "", false
 	}
-	// Strip our internal observability header before forwarding upstream.
-	h.Del("Proxy-Authorization")
 	vals, err := url.ParseQuery(strings.TrimPrefix(user, proxyContextUserPrefix))
 	if err != nil {
 		return SourceIdentity{}, "", false
@@ -107,6 +134,23 @@ func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
 		}
 	}
 	return id, pwd, true
+}
+
+// stripHeaderFold removes every case-variant of name from h and returns the
+// first value seen. Header maps built outside textproto canonicalization can
+// carry non-canonical keys that http.Header.Del would miss.
+func stripHeaderFold(h http.Header, name string) string {
+	first := ""
+	for k, vals := range h {
+		if !strings.EqualFold(k, name) {
+			continue
+		}
+		if first == "" && len(vals) > 0 {
+			first = vals[0]
+		}
+		delete(h, k)
+	}
+	return first
 }
 
 // SetSourceResolver installs a real-time container source IP -> SourceIdentity
@@ -268,7 +312,11 @@ func isLoopbackIPString(raw string) bool {
 // checkOutboundForSource runs built-in SSRF guard, global/synced egress
 // blacklist, and (when attributed to a task) task-scoped egress rules.
 func (t *Traffic) checkOutboundForSource(rawHost, scheme string, src SourceIdentity) *blockMatch {
-	if m := t.checkOutboundDestination(rawHost, scheme); m != nil {
+	// A source routed through an upstream proxy must not resolve target hostnames
+	// locally: the exit proxy resolves them and a local lookup would leak the
+	// target domain to the host's DNS resolver.
+	noLocalResolve := t.resolveUpstreamForSource(src) != nil
+	if m := t.checkOutboundDestinationWith(rawHost, scheme, noLocalResolve); m != nil {
 		return m
 	}
 	if t == nil || src.Scope != "task" || src.OwnerID == "" {
@@ -280,7 +328,7 @@ func (t *Traffic) checkOutboundForSource(rawHost, scheme string, src SourceIdent
 	if fn == nil {
 		return nil
 	}
-	if reason, pat := fn(src.OwnerID, rawHost, scheme); reason != "" {
+	if reason, pat := fn(src.OwnerID, rawHost, scheme, noLocalResolve); reason != "" {
 		return &blockMatch{
 			Reason:   reason,
 			RuleKind: "task_intercept",

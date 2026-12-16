@@ -1,7 +1,7 @@
 // Adapted from github.com/Autumn-27/norma/tool/webfetch.go at v0.4.3.
 // Keep the SDK tool metadata and fetch/render behavior; use ARTEX's explicit
-// HTTP identity for both the proxy attempt and its direct fallback. This local
-// adapter is needed until the SDK exposes request headers in actool.WebFetchConfig.
+// HTTP identity. A configured proxy is always honored: WebFetch never retries
+// directly, so a proxy failure cannot leak the real egress IP.
 package webfetch
 
 import (
@@ -63,33 +63,6 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 	return &http.Client{Transport: tr}
 }
 
-// proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
-// introduces — a closed tunnel (EOF / connection reset), a failed CONNECT, or a
-// TLS/HTTP2 mismatch — so a direct (no-proxy) retry may succeed. Name-resolution
-// failures and caller cancellation/timeout are target- or caller-side problems a
-// direct retry won't fix, so those return false (no retry).
-func proxyLikelyErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	for _, n := range []string{"no such host", "context canceled", "context deadline", "timeout"} {
-		if strings.Contains(s, n) {
-			return false
-		}
-	}
-	for _, p := range []string{
-		"eof", "connection reset", "connection refused", "proxyconnect",
-		"broken pipe", "forcibly closed", "malformed", "http2", "http/2",
-		"tls:", "protocol error",
-	} {
-		if strings.Contains(s, p) {
-			return true
-		}
-	}
-	return false
-}
-
 // staticAssetExts are file extensions WebFetch refuses: linked resources (scripts,
 // styles, source maps, images, fonts, media, wasm) that are not page content.
 var staticAssetExts = map[string]bool{
@@ -123,14 +96,6 @@ func staticAssetExt(rawURL string) string {
 
 func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
 	client := newFetchClient(cfg)
-	// direct is the no-proxy fallback used when a proxied fetch fails for a
-	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2 mismatch):
-	// it bypasses the configured proxy so a recording/MITM hiccup doesn't fail an
-	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
-	var direct *http.Client
-	if cfg.Proxy != "" {
-		direct = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
-	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {
 			URL     string `json:"url"`
@@ -154,19 +119,6 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		userAgent := httpidentity.UserAgent()
 		httpidentity.ApplyUserAgent(req, userAgent)
 		resp, err := client.Do(req)
-		// One direct retry when the proxied attempt failed for a proxy-caused reason.
-		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
-		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
-		if err != nil && direct != nil && proxyLikelyErr(err) {
-			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
-				httpidentity.ApplyUserAgent(r2, userAgent)
-				if resp2, err2 := direct.Do(r2); err2 == nil {
-					resp, err = resp2, nil
-				} else {
-					err = err2 // surface the direct failure (more representative of the target)
-				}
-			}
-		}
 		if err != nil {
 			return actool.Errorf("Error fetching URL: " + err.Error()), nil
 		}

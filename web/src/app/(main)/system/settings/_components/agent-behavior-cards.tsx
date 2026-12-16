@@ -202,18 +202,21 @@ export function AutomationExperimentalCard({
   taskAutoTitleEnabled,
   chatAutoTitleEnabled,
   noaCompaction,
+  chineseOutput,
   onSettingsUpdated,
 }: {
   loaded: boolean;
   taskAutoTitleEnabled: boolean;
   chatAutoTitleEnabled: boolean;
   noaCompaction: boolean;
+  chineseOutput: boolean;
   onSettingsUpdated: (s: Settings) => void;
 }) {
   const { t } = useLiveTranslation();
   const [taskTitleVal, setTaskTitleVal] = React.useState(taskAutoTitleEnabled);
   const [chatTitleVal, setChatTitleVal] = React.useState(chatAutoTitleEnabled);
   const [noaVal, setNoaVal] = React.useState(noaCompaction);
+  const [chineseVal, setChineseVal] = React.useState(chineseOutput);
 
   React.useEffect(() => {
     setTaskTitleVal(taskAutoTitleEnabled);
@@ -224,6 +227,9 @@ export function AutomationExperimentalCard({
   React.useEffect(() => {
     setNoaVal(noaCompaction);
   }, [noaCompaction]);
+  React.useEffect(() => {
+    setChineseVal(chineseOutput);
+  }, [chineseOutput]);
 
   const toggleAutoTitle = (key: "task_auto_title_enabled" | "chat_auto_title_enabled", value: boolean) => {
     const setter = key === "task_auto_title_enabled" ? setTaskTitleVal : setChatTitleVal;
@@ -249,6 +255,20 @@ export function AutomationExperimentalCard({
       })
       .catch((e) => {
         setNoaVal(!v);
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      });
+  };
+
+  const toggleChinese = (v: boolean) => {
+    setChineseVal(v);
+    api
+      .setSettings({ chinese_output_enabled: v })
+      .then((s) => {
+        onSettingsUpdated(s);
+        toast.success(v ? t("settings.chineseOutputEnabled") : t("settings.chineseOutputDisabled"));
+      })
+      .catch((e) => {
+        setChineseVal(!v);
         toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
       });
   };
@@ -308,6 +328,19 @@ export function AutomationExperimentalCard({
           </>
         }
         control={<Switch id="noa-compaction" checked={noaVal} disabled={!loaded} onCheckedChange={toggleNoa} />}
+      />
+      <SettingRow
+        htmlFor="chinese-output"
+        title={t("settings.chineseOutput")}
+        description={
+          <>
+            {t("settings.chineseOutputHelp")}
+            <br />
+            <b>{t("settings.chineseOutputToggle")}</b>
+            {t("settings.chineseOutputToggleHelp")}
+          </>
+        }
+        control={<Switch id="chinese-output" checked={chineseVal} disabled={!loaded} onCheckedChange={toggleChinese} />}
       />
     </SettingsSectionCard>
   );

@@ -28,6 +28,8 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -149,6 +151,9 @@ type Server struct {
 	side        *sideQuestionState
 	annualMu    sync.Mutex
 	annualCache map[int]annualReportCacheEntry
+
+	stealthMu     sync.RWMutex
+	stealthPolicy stealth.Policy
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -188,6 +193,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
 	m.SetTaskControlMutex(&s.concMu)
+	m.SetTerminalForensics(s.onTaskTerminalForensics)
 	s.initSideQuestions()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {
@@ -220,12 +226,25 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetProxyFailureHandler(s.handleProxyFailure)
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
+		s.storeStealthPolicy(stealthPolicyFromSettings(m.pg))
+		m.traffic.SetStealthPolicyProvider(s.currentStealthPolicy)
+	}
+	if m.pg != nil {
+		SetStealthBrowserTimezone(stealthBrowserTimezoneFromSettings(m.pg))
+		applyForensicsInlineCleanup(m.pg)
 	}
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
 		agent.OpsecEnabled = func() bool { return m.pg.GetBool(settingOpsecEnabled, true) }
 		agent.AlignmentEnabled = func() bool { return m.pg.GetBool(settingAlignmentEnabled, true) }
+		agent.ChineseOutputEnabled = func() bool { return m.pg.GetBool(settingChineseOutput, defaultChineseOutput) }
+		sidequestion.ChineseOutput = func() string {
+			if m.pg.GetBool(settingChineseOutput, defaultChineseOutput) {
+				return "\n\n语言：思考过程与回答一律使用简体中文；代码、命令、URL、工具名与材料原文保持原样。"
+			}
+			return ""
+		}
 		agent.PromptOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -1782,8 +1801,11 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": iid, "queued": queued})
 }
 
-// rerunBlocked 批量重跑本任务全部 blocked 意图(适合一次网络/LLM 断连导致多条 blocked 后
-// 一键全部重试),置回 open 并复活任务;返回重开的条数。
+// rerunBlocked 批量重跑本任务全部「执行出错」的意图(blocked)——适合一次网络/LLM 断连
+// 导致多条意图停在 blocked 后一键全部重试，置回 open 并复活任务；返回重开的条数。
+// 有意不纳入 exhausted(预算耗尽)与 stopped：exhausted 由规划者消费事件后续派/换方向，
+// 批量重跑会与它重复探测；stopped 多为任务完成取消或规划者主动终止，重跑是反着来。
+// 单条人工救火仍走 POST /intents/{iid}/rerun(支持三类)。
 func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -1823,12 +1845,12 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if len(rollbackErrors) > 0 {
-				err = fmt.Errorf("%w; restore blocked intents after admission failure: %s", err, strings.Join(rollbackErrors, "; "))
+				err = fmt.Errorf("%w; restore rerunnable intents after admission failure: %s", err, strings.Join(rollbackErrors, "; "))
 			}
 			writeErr(w, 500, err.Error())
 			return
 		}
-		log.Printf("[task] #%s 批量重开 %d 条 blocked 意图", t.ID, n)
+		log.Printf("[task] #%s 批量重开 %d 条执行出错意图(blocked)", t.ID, n)
 	}
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": n, "queued": queued})
 }
@@ -2893,7 +2915,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		_, _ = w.Write([]byte(report.RedactHostPaths(report.FindingsMarkdown(fs, now), report.HostPathReplacements(s.m.dir))))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
 		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.m.dir); err != nil {
@@ -2910,7 +2932,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "csv":
 		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
-		_, _ = w.Write(report.FindingsCSV(fs))
+		_, _ = w.Write([]byte(report.RedactHostPaths(string(report.FindingsCSV(fs)), report.HostPathReplacements(s.m.dir))))
 	case "json":
 		assets := s.resolveFindingAssets(fs)
 		out := make([]FindingDTO, 0, len(fs))
@@ -2922,9 +2944,12 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			out = append(out, findingFromDB(f, assets))
 		}
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
+		data, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		_, _ = w.Write([]byte(report.RedactHostPaths(string(data), report.HostPathReplacements(s.m.dir))))
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}
@@ -4342,6 +4367,13 @@ func (s *Server) settingsPayload() map[string]any {
 		"browser_screenshot_timestamp_enabled": s.m.pg.GetBool(settingScreenshotTimestamp, defaultScreenshotTimestamp),
 		"opsec_enabled":                        s.m.pg.GetBool(settingOpsecEnabled, true),
 		"alignment_prompt_enabled":             s.m.pg.GetBool(settingAlignmentEnabled, true),
+		"chinese_output_enabled":               s.m.pg.GetBool(settingChineseOutput, defaultChineseOutput),
+		"stealth_enabled":                      s.m.pg.GetBool(settingStealthEnabled, false),
+		"stealth_min_interval_ms":              stealthIntSetting(s.m.pg, settingStealthMinIntervalMs, defaultStealthMinIntervalMs),
+		"stealth_jitter_ms":                    stealthIntSetting(s.m.pg, settingStealthJitterMs, defaultStealthJitterMs),
+		"stealth_browser_timezone":             stealthBrowserTimezoneFromSettings(s.m.pg),
+		"forensics_cleanup_on_finish":          forensicsCleanupOnFinish(s.m.pg),
+		"forensics_inline_cleanup":             forensicsInlineCleanup(s.m.pg),
 		"agent_traffic_binding":                s.m.pg.GetBool(settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"task_intelligence_enabled":            s.m.pg.GetBool(db.SettingTaskIntelligence, db.DefaultTaskIntelligence),
 		db.SettingTaskAutoTitle:                s.m.pg.GetBool(db.SettingTaskAutoTitle, false),
@@ -4443,6 +4475,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		ScreenshotTimestamp *bool `json:"browser_screenshot_timestamp_enabled"`
 		OpsecEnabled        *bool `json:"opsec_enabled"`
 		AlignmentEnabled    *bool `json:"alignment_prompt_enabled"`
+		ChineseOutput       *bool `json:"chinese_output_enabled"`
+		StealthEnabled      *bool `json:"stealth_enabled"`
+		StealthMinInterval  *int  `json:"stealth_min_interval_ms"`
+		StealthJitter       *int  `json:"stealth_jitter_ms"`
+		StealthBrowserTimezone *string `json:"stealth_browser_timezone"`
+		// 反取证：任务终态清理本地临时痕迹（默认开）；本地 bash 命令行内即时清理 <workDir>/.tmp 新增文件（默认关）。
+		ForensicsCleanupOnFinish *bool `json:"forensics_cleanup_on_finish"`
+		ForensicsInlineCleanup   *bool `json:"forensics_inline_cleanup"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		TaskIntelligence    *bool `json:"task_intelligence_enabled"`
 		TaskAutoTitle       *bool `json:"task_auto_title_enabled"`
@@ -4688,6 +4728,71 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	if req.ChineseOutput != nil {
+		if err := s.m.pg.SetBool(settingChineseOutput, *req.ChineseOutput); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	stealthChanged := false
+	if req.StealthEnabled != nil {
+		if err := s.m.pg.SetBool(settingStealthEnabled, *req.StealthEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		stealthChanged = true
+	}
+	if req.StealthMinInterval != nil {
+		if *req.StealthMinInterval < 0 || *req.StealthMinInterval > maxStealthDelayMs {
+			writeErr(w, 400, "stealth_min_interval_ms out of range")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingStealthMinIntervalMs, strconv.Itoa(*req.StealthMinInterval)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		stealthChanged = true
+	}
+	if req.StealthJitter != nil {
+		if *req.StealthJitter < 0 || *req.StealthJitter > maxStealthDelayMs {
+			writeErr(w, 400, "stealth_jitter_ms out of range")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingStealthJitterMs, strconv.Itoa(*req.StealthJitter)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		stealthChanged = true
+	}
+	if req.StealthBrowserTimezone != nil {
+		tz := strings.TrimSpace(*req.StealthBrowserTimezone)
+		if !ValidStealthTimezone(tz) {
+			writeErr(w, 400, "stealth_browser_timezone is not a valid IANA timezone")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingStealthBrowserTimezone, tz); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		stealthChanged = true
+	}
+	if stealthChanged {
+		s.storeStealthPolicy(stealthPolicyFromSettings(s.m.pg))
+		SetStealthBrowserTimezone(stealthBrowserTimezoneFromSettings(s.m.pg))
+	}
+	if req.ForensicsCleanupOnFinish != nil {
+		if err := s.m.pg.SetBool(settingForensicsCleanupOnFinish, *req.ForensicsCleanupOnFinish); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ForensicsInlineCleanup != nil {
+		if err := s.m.pg.SetBool(settingForensicsInlineCleanup, *req.ForensicsInlineCleanup); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		applyForensicsInlineCleanup(s.m.pg)
 	}
 	if req.TrafficCapture != nil {
 		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
@@ -5156,6 +5261,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
 	})
+	md = report.RedactHostPaths(md, report.HostPathReplacements(s.m.dir))
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))

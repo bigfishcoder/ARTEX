@@ -106,6 +106,7 @@ type stdioMCPClient struct {
 	stdin       io.Closer
 	stderr      *tailBuffer
 	releaseSlot func()
+	releaseRelay func()
 	closeOnce   sync.Once
 }
 
@@ -140,12 +141,24 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 			return newSandboxStdioMCPClient(ctx, mgr, target, server, workDir, command, env, args...)
 		}
 	}
-	if isPlaywrightMCP(server, command, args) {
+	playwright := isPlaywrightMCP(server, command, args)
+	var releaseRelay func()
+	if playwright {
 		script, err := toolguard.HostBrowserIdentityScript()
 		if err != nil {
 			return nil, fmt.Errorf("browser identity script: %w", err)
 		}
 		args = applyBrowserIdentityArgs(args, httpidentity.BrowserUserAgent(runtime.GOOS), script)
+		args, releaseRelay = rewriteBrowserProxyToRelay(ctx, args)
+	}
+	// The client owns the relay reference once it exists; see c.releaseRelay.
+	releaseOnFail := releaseRelay
+	if releaseOnFail != nil {
+		defer func() {
+			if releaseOnFail != nil {
+				releaseOnFail()
+			}
+		}()
 	}
 	cmd := exec.Command(command, args...)
 	if strings.TrimSpace(workDir) != "" {
@@ -156,6 +169,9 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 		extraEnv = append(extraEnv, toolguard.TempEnvForDir(tmpDir)...)
 	} else if strings.TrimSpace(workDir) != "" {
 		extraEnv = toolguard.EnsureTempEnv(workDir, nil)
+	}
+	if playwright {
+		extraEnv = append(extraEnv, browserTimezoneEnv()...)
 	}
 	for k, v := range env {
 		extraEnv = append(extraEnv, k+"="+v)
@@ -177,14 +193,16 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 		return nil, err
 	}
 	c := &stdioMCPClient{
-		server:  server,
-		w:       stdin,
-		pending: map[int]chan stdioRPCResponse{},
-		closeCh: make(chan struct{}),
-		cmd:     cmd,
-		stdin:   stdin,
-		stderr:  stderr,
+		server:       server,
+		w:            stdin,
+		pending:      map[int]chan stdioRPCResponse{},
+		closeCh:      make(chan struct{}),
+		cmd:          cmd,
+		stdin:        stdin,
+		stderr:       stderr,
+		releaseRelay: releaseRelay,
 	}
+	releaseOnFail = nil
 	go c.readLoop(stdout)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
@@ -211,6 +229,9 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 			return nil, fmt.Errorf("browser identity script: %w", berr)
 		}
 		args = applyBrowserIdentityArgs(args, httpidentity.BrowserUserAgent("linux"), script)
+		if tz := stealthBrowserTimezoneValue(); tz != "" {
+			env = withEnvEntry(env, "TZ", tz)
+		}
 	}
 	containerWorkDir := sandbox.ContainerWorkDir
 	if strings.TrimSpace(workDir) != "" {
@@ -318,6 +339,28 @@ func applyBrowserIdentityArgs(args []string, userAgent, initScript string) []str
 		return out
 	}
 	return append(out, "--init-script", initScript)
+}
+
+// browserTimezoneEnv pins the browser process timezone with TZ so Chromium's JS
+// clock and Intl locale agree with the region configured in stealth settings.
+// Chromium honours TZ on Linux (the sandbox container); a Windows host ignores
+// it and keeps the OS timezone.
+func browserTimezoneEnv() []string {
+	tz := stealthBrowserTimezoneValue()
+	if tz == "" {
+		return nil
+	}
+	return []string{"TZ=" + tz}
+}
+
+// withEnvEntry returns a copy of env with key set to value.
+func withEnvEntry(env map[string]string, key, value string) map[string]string {
+	out := make(map[string]string, len(env)+1)
+	for k, v := range env {
+		out[k] = v
+	}
+	out[key] = value
+	return out
 }
 
 // adaptSandboxMCPArgs rewrites loopback --proxy-server flags (such as
@@ -599,6 +642,9 @@ func (c *stdioMCPClient) Close() error {
 		}
 		if c.releaseSlot != nil {
 			c.releaseSlot()
+		}
+		if c.releaseRelay != nil {
+			c.releaseRelay()
 		}
 	})
 	return nil

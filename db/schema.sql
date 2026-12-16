@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     state          TEXT NOT NULL DEFAULT 'open',
     origin         TEXT,
     owner          TEXT,
+    run_token      TEXT NOT NULL DEFAULT '',
     blocked_reason TEXT,
     delete_reason  TEXT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -195,6 +196,10 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
 -- 意图假删除(soft delete):state='deleted' 时,delete_reason 记用户填写的删除原因。
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+-- run_token: per-claim fencing token for intents. Claim writes a fresh unique token;
+-- every running->* write by a worker must match it, so a stale run's delayed pause
+-- rollback / settlement can never clobber a newer claim of the same intent.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS run_token TEXT NOT NULL DEFAULT '';
 -- cold-digest (§2.3/§5.3): content_version bumps on any change that could alter a
 -- digest body (summary/state/confidence); cold_since_round stamps the planner round
 -- a node most recently went from "has a live downstream branch" to none (NULL = hot).
@@ -1726,3 +1731,39 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 反取证痕迹账本：记录一次任务可能留下的痕迹位置及清理结果。task_id 不加外键：
+-- 任务删除后账本与清理审计仍保留，便于追溯。UNIQUE 使重复登记幂等。
+CREATE TABLE IF NOT EXISTS forensic_traces (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL DEFAULT 0,
+    scope      TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    origin     TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'pending',
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    cleaned_at TIMESTAMPTZ,
+    UNIQUE (task_id, scope, kind, target)
+);
+CREATE INDEX IF NOT EXISTS idx_forensic_traces_task ON forensic_traces(task_id, id);
+
+-- 清理审计：每次清理运行一行（含 dry-run），mode 区分 dry_run/apply。
+CREATE TABLE IF NOT EXISTS forensic_cleanups (
+    id           BIGSERIAL PRIMARY KEY,
+    task_id      BIGINT NOT NULL DEFAULT 0,
+    mode         TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL DEFAULT '',
+    total        INTEGER NOT NULL DEFAULT 0,
+    cleaned      INTEGER NOT NULL DEFAULT 0,
+    missing      INTEGER NOT NULL DEFAULT 0,
+    skipped      INTEGER NOT NULL DEFAULT 0,
+    failed       INTEGER NOT NULL DEFAULT 0,
+    detail       JSONB NOT NULL DEFAULT '{}',
+    started_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_forensic_cleanups_task ON forensic_cleanups(task_id, id DESC);

@@ -515,13 +515,16 @@ func (e *Engine) releaseWorkControl(intentID int64, run *workExecution, action s
 	e.workMu.Unlock()
 }
 
-func transitionIntentState(store *db.ExplorationStore, intentID int64, expected, state string) error {
-	changed, err := store.CompareAndSetIntentState(intentID, expected, state)
+// transitionRunningIntentState transitions a running intent owned by the run
+// identified by token. A stale run (its token no longer matches because the intent
+// was paused/reset/ re-claimed) gets a conflict error and changes nothing.
+func transitionRunningIntentState(store *db.ExplorationStore, intentID int64, token, state string) error {
+	changed, err := store.CompareAndSetRunningIntentState(intentID, token, state)
 	if err != nil {
 		return err
 	}
 	if !changed {
-		return fmt.Errorf("%w: 意图 %d 不再是 %s 状态", db.ErrIntentStateConflict, intentID, expected)
+		return fmt.Errorf("%w: 意图 %d 不再由本次运行持有", db.ErrIntentStateConflict, intentID)
 	}
 	return nil
 }
@@ -1074,13 +1077,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, contr
 		// requested this loop cannot claim again; execution keeps the task context.
 		control.pool.mu.Lock()
 		var intent *db.Node
+		var runToken string
 		if idleCtx.Err() == nil {
-			intent = e.claimNext(t, name)
+			intent, runToken = e.claimNext(t, name)
 		}
 		control.pool.mu.Unlock()
 		if intent != nil {
 			log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
-			e.runIntent(ctx, t, name, worker, intent, "", "")
+			e.runIntent(ctx, t, name, worker, intent, runToken, "", "")
 		}
 		e.decInflight(t.ID)
 		if intent == nil && sleepCtx(idleCtx, 800*time.Millisecond) {
@@ -1097,7 +1101,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, contr
 // transcript marker that dedups re-injection across model_error retries. The caller
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
-func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
+func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, runToken, requestID, message string) bool {
 	hasChatMessage := message != ""
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
@@ -1109,7 +1113,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 	if ectx.Err() != nil || e.IsDeleting(t.ID) {
-		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
+		if err := transitionRunningIntentState(t.Store, intent.ID, runToken, "open"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 领取后回退失败: %v", name, t.ID, intent.ID, err)
 		}
 		return true
@@ -1195,7 +1199,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var controlErr error
 	defer func() { completeWork(controlErr) }()
 	if action == "pause" {
-		controlErr = transitionIntentState(t.Store, intent.ID, "running", "paused")
+		controlErr = transitionRunningIntentState(t.Store, intent.ID, runToken, "paused")
 		if controlErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 暂停状态落库失败: %v", name, t.ID, intent.ID, controlErr)
 			return true
@@ -1208,7 +1212,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Park the stopped run in paused before handing cleanup to the API. If the
 		// request disconnects after cancellation, the intent remains recoverable and
 		// a later cancel can finish cleanup instead of leaving a phantom running row.
-		controlErr = transitionIntentState(t.Store, intent.ID, "running", "paused")
+		controlErr = transitionRunningIntentState(t.Store, intent.ID, runToken, "paused")
 		if controlErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 取消栅栏落库失败: %v", name, t.ID, intent.ID, controlErr)
 			return true
@@ -1221,7 +1225,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// so it is re-claimed on resume — the worker will resume the prior LLM
 	// conversation from its transcript instead of restarting from scratch.
 	if ectx.Err() != nil && taskExecutionPaused(context.Cause(ectx)) {
-		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
+		if err := transitionRunningIntentState(t.Store, intent.ID, runToken, "open"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 任务暂停回退失败: %v", name, t.ID, intent.ID, err)
 		}
 		return true
@@ -1229,7 +1233,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 任务超时收尾的硬兜底 cancel(非 pause、非 kill)取消了本 run → 归为 exhausted(已收尾),
 	// 不要误标 blocked。此时 worker 通常已在 settlement 阶段把结果写回。
 	if ectx.Err() != nil && e.isSettling(t.ID) {
-		if err := transitionIntentState(t.Store, intent.ID, "running", "exhausted"); err != nil {
+		if err := transitionRunningIntentState(t.Store, intent.ID, runToken, "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 超时收尾状态落库失败: %v", name, t.ID, intent.ID, err)
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 因任务超时收尾结束(exhausted)，写回 %s", name, t.ID, intent.ID, wrote)
@@ -1239,7 +1243,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 任务已判完成(done via 常规路径)→ 上面 cancelExec 取消了本 run。意图结果已无意义,
 	// 标 stopped(不是 blocked),别污染已完成任务的意图状态。
 	if ectx.Err() != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
-		if err := transitionIntentState(t.Store, intent.ID, "running", "stopped"); err != nil {
+		if err := transitionRunningIntentState(t.Store, intent.ID, runToken, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态停止落库失败: %v", name, t.ID, intent.ID, err)
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 因任务已完成而取消(stopped)", name, t.ID, intent.ID)
@@ -1248,7 +1252,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// killed by the planner: mark stopped (don't write back results, don't auto-reclaim).
 	if killed {
-		if err := transitionIntentState(t.Store, intent.ID, "running", "stopped"); err != nil {
+		if err := transitionRunningIntentState(t.Store, intent.ID, runToken, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d planner 停止落库失败: %v", name, t.ID, intent.ID, err)
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 被终止(stopped)", name, t.ID, intent.ID)
@@ -1273,9 +1277,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d 运行超时(exhausted)，收尾后写回 %s", name, intent.ID, wrote)
 	}
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
-		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
+		if changed, bErr := t.Store.SetIntentBlockedReasonForRun(intent.ID, runToken, db.IntentBlockedLLMQuota); bErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d 配额阻塞落库失败: %v", name, t.ID, intent.ID, bErr)
+		} else if !changed {
+			log.Printf("[worker %s] task %s 意图 #%d 配额阻塞落库跳过: 本次运行已失效(run token 过期)", name, t.ID, intent.ID)
+		}
 	} else {
-		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
+		if stateErr := transitionRunningIntentState(t.Store, intent.ID, runToken, state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)
 		}
 	}
@@ -1338,7 +1346,11 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			return fmt.Errorf("worker 尚未就绪")
 		}
 	}
-	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
+	runToken, err := db.NewRunToken()
+	if err != nil {
+		return err
+	}
+	changed, err := t.Store.StartPausedIntentRun(intentID, node.Owner, runToken)
 	if err != nil {
 		return err
 	}
@@ -1355,11 +1367,18 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
+		e.runIntent(ctx, t, "chat", worker, node, runToken, requestID, agentMessage)
 	}()
 	return nil
 }
 
+// taskExecutionPaused reports whether an execution-context cancellation should
+// return the running intent to the frontier as 'open' (so it is re-claimed and
+// the worker resumes from its prior transcript) instead of being settled as a
+// failure. Besides genuine pauses, this deliberately includes 'shutdown': when
+// the process stops (restart/upgrade/SIGTERM), in-flight intents are cancelled by
+// AbortShutdown and must come back as 'open' — otherwise they land in 'blocked'
+// ("执行出错") and never auto-resume after restart, forcing a manual "全部重跑".
 func taskExecutionPaused(cause error) bool {
 	var abort *agent.AbortCause
 	if !errors.As(cause, &abort) {
@@ -1367,7 +1386,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_schedule", "paused_by_user", "paused_by_orchestrator", "paused_by_proxy", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "task_deleted", "shutdown":
 		return true
 	default:
 		return false
@@ -1383,12 +1402,17 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
-func (e *Engine) claimNext(t *Task, name string) *db.Node {
+func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
 	fr, _ := t.Store.Frontier(20)
 	for _, in := range fr {
-		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
-			return in
+		token, err := db.NewRunToken()
+		if err != nil {
+			log.Printf("[worker %s] task %s 生成 run token 失败: %v", name, t.ID, err)
+			return nil, ""
+		}
+		if ok, _ := t.Store.ClaimIntentRun(in.ID, name, token); ok {
+			return in, token
 		}
 	}
-	return nil
+	return nil, ""
 }

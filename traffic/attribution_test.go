@@ -51,13 +51,21 @@ func TestFormatAndStripProxyContext(t *testing.T) {
 		t.Fatalf("unexpected parsed identity: %+v", id)
 	}
 
-	// Unrelated Proxy-Authorization must NOT be stripped.
-	h2 := http.Header{"Proxy-Authorization": []string{"Basic dXNlcjpwYXNz"}}
-	if _, _, ok := parseAndStripProxyContext(h2); ok {
-		t.Fatalf("non-artexctx header should not parse as context")
-	}
-	if h2.Get("Proxy-Authorization") == "" {
-		t.Fatalf("non-artexctx Proxy-Authorization must not be stripped")
+	// Unrelated / malformed Proxy-Authorization is never our context tag, but it
+	// is hop-by-hop and must still be stripped before the request reaches a target.
+	for _, h2 := range []http.Header{
+		{"Proxy-Authorization": []string{"Basic dXNlcjpwYXNz"}},
+		{"proxy-authorization": []string{"Bearer not-basic"}},
+		{"PROXY-AUTHORIZATION": []string{"Basic !!!not-base64"}},
+	} {
+		if _, _, ok := parseAndStripProxyContext(h2); ok {
+			t.Fatalf("non-artexctx header should not parse as context")
+		}
+		for k := range h2 {
+			if strings.EqualFold(k, "Proxy-Authorization") {
+				t.Fatalf("Proxy-Authorization %q was left for the target", h2[k])
+			}
+		}
 	}
 }
 
@@ -130,7 +138,7 @@ func TestProxyAttributionAndTaskIsolationLive(t *testing.T) {
 	}
 	defer tr.Close()
 
-	tr.SetTaskBlacklistChecker(func(taskID, rawHost, scheme string) (string, string) {
+	tr.SetTaskBlacklistChecker(func(taskID, rawHost, scheme string, noLocalResolve bool) (string, string) {
 		if taskID == "10" && strings.Contains(rawHost, "blocked-task10.example") {
 			return "task #10 intercept rule: blocked", "blocked-task10.example"
 		}

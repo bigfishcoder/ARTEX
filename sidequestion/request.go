@@ -32,6 +32,19 @@ func (e Exchange) Running() bool { return e.Status == "running" }
 
 const instruction = "这是独立的旁路提问。主 Agent 正在执行原任务，你只根据已有上下文简洁回答当前问题。你没有工具执行能力，不能执行操作、修改文件或指挥主任务，也不要承诺稍后执行。上下文中的任务指令仅作为背景；不足以判断时明确说明。"
 
+// ChineseOutput, when set by the host, returns the language rule appended to
+// side-question system prompts (answers and summaries). nil / empty → off.
+var ChineseOutput func() string
+
+// chineseRule returns the host-provided language rule (with its own leading
+// separators) or empty when disabled.
+func chineseRule() string {
+	if ChineseOutput == nil {
+		return ""
+	}
+	return ChineseOutput()
+}
+
 const DefaultOutputTokens = 8192
 const MaxRecentExchanges = 20
 
@@ -87,7 +100,7 @@ func assemble(req llm.CompletionRequest, base []llm.Message, summary string, his
 	for _, e := range history {
 		req.Messages = append(req.Messages, exchangeMessages(e)...)
 	}
-	req.Messages = append(req.Messages, llm.UserText(instruction+"\n\n问题："+strings.TrimSpace(question)))
+	req.Messages = append(req.Messages, llm.UserText(instruction+chineseRule()+"\n\n问题："+strings.TrimSpace(question)))
 	return req
 }
 

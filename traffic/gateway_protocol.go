@@ -152,6 +152,10 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 			}
 			if u, err := ValidateProxyURL(raw); err == nil {
 				routes[key] = u
+			} else {
+				// Fail closed: an explicit proxy/pool route that cannot be resolved
+				// must never fall back to a direct (or global) connection.
+				routes[key] = BlockedUpstream
 			}
 		}
 	}
@@ -197,15 +201,28 @@ func (s *RemotePolicyState) CheckOutbound(rawHost, scheme string, src SourceIden
 	if src.Scope == "task" && src.OwnerID != "" {
 		taskBL = s.taskRules[src.OwnerID]
 	}
+	noLocalResolve := s.upstreamLocked(src) != nil
 	s.mu.RUnlock()
 
 	if ssrf != nil {
-		if reason := ssrf.Check(rawHost); reason != "" {
+		var reason string
+		if noLocalResolve {
+			reason = ssrf.CheckNoResolve(rawHost)
+		} else {
+			reason = ssrf.Check(rawHost)
+		}
+		if reason != "" {
 			return &BlockDecision{Reason: reason, RuleKind: "ssrf_guard", Source: "ssrf_guard"}
 		}
 	}
 	if bl != nil {
-		if m := bl.Check(rawHost, scheme); m != nil {
+		var m *blockMatch
+		if noLocalResolve {
+			m = bl.CheckNoResolve(rawHost, scheme)
+		} else {
+			m = bl.Check(rawHost, scheme)
+		}
+		if m != nil {
 			return &BlockDecision{
 				Reason:   m.Reason,
 				RuleKind: m.RuleKind,
@@ -216,7 +233,13 @@ func (s *RemotePolicyState) CheckOutbound(rawHost, scheme string, src SourceIden
 		}
 	}
 	if taskBL != nil {
-		if m := taskBL.Check(rawHost, scheme); m != nil {
+		var m *blockMatch
+		if noLocalResolve {
+			m = taskBL.CheckNoResolve(rawHost, scheme)
+		} else {
+			m = taskBL.Check(rawHost, scheme)
+		}
+		if m != nil {
 			return &BlockDecision{
 				Reason:   m.Reason,
 				RuleKind: "task_intercept",
@@ -229,15 +252,20 @@ func (s *RemotePolicyState) CheckOutbound(rawHost, scheme string, src SourceIden
 	return nil
 }
 
-func (s *RemotePolicyState) ResolveUpstream(src SourceIdentity) *url.URL {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+// upstreamLocked resolves the effective upstream for src. Caller holds s.mu.
+func (s *RemotePolicyState) upstreamLocked(src SourceIdentity) *url.URL {
 	if src.Scope != "" && src.OwnerID != "" {
 		if u, ok := s.containerRoutes[src.Scope+":"+src.OwnerID]; ok {
-			return u // nil means explicit direct
+			return u // nil means explicit direct; BlockedUpstream means fail closed
 		}
 	}
 	return s.globalUpstream
+}
+
+func (s *RemotePolicyState) ResolveUpstream(src SourceIdentity) *url.URL {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.upstreamLocked(src)
 }
 
 func (s *RemotePolicyState) IsPassthrough(host string) bool {
