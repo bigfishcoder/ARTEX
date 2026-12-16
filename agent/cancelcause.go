@@ -25,6 +25,21 @@ func Causef(code, short, format string, args ...any) *AbortCause {
 	return &AbortCause{Code: code, Short: short, Text: fmt.Sprintf(format, args...)}
 }
 
+// AbortKilledByPlannerReason builds the kill_work cause carrying the planner's
+// own explanation of why it stopped the intent. An empty reason falls back to
+// the static AbortKilledByPlanner so the code and wording stay identical.
+func AbortKilledByPlannerReason(reason string) *AbortCause {
+	reason = firstLine(reason, 200)
+	if reason == "" {
+		return AbortKilledByPlanner
+	}
+	return &AbortCause{
+		Code:  AbortKilledByPlanner.Code,
+		Short: firstLine("规划者终止了这条意图："+reason, 40),
+		Text:  "规划者调用 kill_work 主动终止了这条意图（原因：" + reason + "）；意图会标记为 stopped，不会自动重新领取",
+	}
+}
+
 var (
 	// Task-level execution context.
 	AbortPausedBySchedule = cause("paused_by_schedule", "计划窗口结束，暂停任务", "任务将在下一个计划窗口恢复，本次执行已停止")

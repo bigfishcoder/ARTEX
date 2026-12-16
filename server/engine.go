@@ -662,15 +662,17 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 }
 
 // KillWork cancels the in-flight work running intentID (planner's kill_work tool).
+// reason is the planner's own explanation and is carried into the worker's
+// interrupt summary; empty falls back to the generic killed_by_planner text.
 // The work's agent-core session honors ctx cancellation and aborts promptly.
-func (e *Engine) KillWork(intentID int64) error {
+func (e *Engine) KillWork(intentID int64, reason string) error {
 	e.workMu.Lock()
 	run := e.work[intentID]
 	e.workMu.Unlock()
 	if run == nil {
 		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
 	}
-	run.cancel(agent.AbortKilledByPlanner)
+	run.cancel(agent.AbortKilledByPlannerReason(reason))
 	return nil
 }
 

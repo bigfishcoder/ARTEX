@@ -137,6 +137,41 @@ func TestTerminalTextNonAbortReasons(t *testing.T) {
 	}
 }
 
+func TestTerminalTextKilledByPlannerShowsReason(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(AbortKilledByPlannerReason("方向跑偏：已知字体不匹配仍继续调参"))
+	trace := &runTrace{startedAt: time.Now().Add(-70 * time.Second)}
+	trace.start("tu_1", "Bash", `{"command":"echo hi"}`)
+	trace.done("tu_1")
+	term := &harness.Terminal{Reason: harness.ReasonAbortedStreaming, Err: context.Canceled, Turns: 6}
+	summary, detail := terminalText(ctx, term, trace)
+	if !strings.Contains(summary, "方向跑偏") || strings.Contains(summary, "\n") {
+		t.Fatalf("summary lost planner reason: %q", summary)
+	}
+	for _, want := range []string{"killed_by_planner", "方向跑偏：已知字体不匹配仍继续调参", "模型输出阶段"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail missing %q:\n%s", want, detail)
+		}
+	}
+}
+
+func TestAbortKilledByPlannerReasonBoundsAndFallback(t *testing.T) {
+	if got := AbortKilledByPlannerReason("  \n "); got != AbortKilledByPlanner {
+		t.Fatalf("empty reason did not fall back: %+v", got)
+	}
+	long := strings.Repeat("跑偏", 150)
+	got := AbortKilledByPlannerReason(long)
+	if got.Code != "killed_by_planner" {
+		t.Fatalf("code=%q", got.Code)
+	}
+	if n := utf8.RuneCountInString(got.Short); n > 41 { // 40 runes + ellipsis
+		t.Fatalf("short text too long (%d runes): %q", n, got.Short)
+	}
+	if !strings.Contains(got.Text, "…") || utf8.RuneCountInString(got.Text) <= utf8.RuneCountInString(got.Short) {
+		t.Fatalf("text not bounded/longer than short: %q", got.Text)
+	}
+}
+
 func TestAbortCausesAreWellFormed(t *testing.T) {
 	all := []*AbortCause{
 		AbortPausedByUser, AbortPausedByProxy, AbortPausedByOrchestrator, AbortTaskDeleted, AbortPausedOnReload,

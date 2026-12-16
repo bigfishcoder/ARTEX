@@ -73,8 +73,9 @@ type ToolSet struct {
 	Reason    string
 	writes    WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
-	// wired by the planner). nil = the kill_work tool reports unavailable.
-	killWork func(intentID int64) error
+	// wired by the planner). reason carries the planner's explanation, shown in
+	// the worker's interrupt summary. nil = the kill_work tool reports unavailable.
+	killWork func(intentID int64, reason string) error
 	// steerWork, if set, queues a mid-run course-correction for the work running an
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
@@ -1730,14 +1731,18 @@ func (t *ToolSet) addHint() actool.CoreTool {
 
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
-	return t.writeExpTool("kill_work", "终止一条正在运行的意图(work)。用于叫停跑偏/无意义的探索；被终止的意图标记为 stopped，不再自动重领。先用 get_worker_output 看看它在干嘛再决定。",
-		obj(map[string]any{"intent_id": idp("要终止的意图 id（= work 句柄）")}, "intent_id"),
+	return t.writeExpTool("kill_work", "终止一条正在运行的意图(work)。用于叫停跑偏/无意义的探索；被终止的意图标记为 stopped，不再自动重领。先用 get_worker_output 看看它在干嘛再决定。调用时务必在 reason 里写明叫停原因，它会展示在 worker 的中断总结里。",
+		obj(map[string]any{
+			"intent_id": idp("要终止的意图 id（= work 句柄）"),
+			"reason":    str("可选但强烈建议填写：叫停这条意图的原因（例如「方向跑偏：已知字体不匹配仍继续调参」），会展示在 worker 的中断总结里"),
+		}, "intent_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.killWork == nil {
 				return actool.Errorf("kill_work 当前不可用"), nil
 			}
 			var a struct {
 				IntentID json.RawMessage `json:"intent_id"`
+				Reason   string          `json:"reason"`
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.IntentID)
@@ -1748,8 +1753,11 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			if err != nil || node == nil || node.Kind != db.KindIntent {
 				return actool.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）"), nil
 			}
-			if err := t.killWork(id); err != nil {
+			if err := t.killWork(id, a.Reason); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if r := firstLine(a.Reason, 200); r != "" {
+				return actool.Text(fmt.Sprintf("已向意图 %d 的 work 发送终止信号（原因：%s）", id, r)), nil
 			}
 			return actool.Text(fmt.Sprintf("已向意图 %d 的 work 发送终止信号", id)), nil
 		})

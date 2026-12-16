@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestKillWorkCancelsOnlyThatWorkWithNamedCause(t *testing.T) {
 	execCtx := e.execContextFor(context.Background(), "t1")
 	workCtx, workCancel := context.WithCancelCause(execCtx)
 	e.registerWork(42, workCancel)
-	if err := e.KillWork(42); err != nil {
+	if err := e.KillWork(42, ""); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _, ok := agent.AbortReason(workCtx); !ok || code != "killed_by_planner" {
@@ -33,6 +34,26 @@ func TestKillWorkCancelsOnlyThatWorkWithNamedCause(t *testing.T) {
 	}
 	if execCtx.Err() != nil {
 		t.Fatal("kill_work cancelled the entire task context")
+	}
+	_, complete := e.detachWork(42)
+	complete(nil)
+}
+
+func TestKillWorkCarriesPlannerReason(t *testing.T) {
+	e := NewEngine(nil)
+	execCtx := e.execContextFor(context.Background(), "t1")
+	workCtx, workCancel := context.WithCancelCause(execCtx)
+	e.registerWork(42, workCancel)
+	const reason = "方向跑偏：已知字体不匹配仍继续调参"
+	if err := e.KillWork(42, reason); err != nil {
+		t.Fatal(err)
+	}
+	code, short, text, ok := agent.AbortReason(workCtx)
+	if !ok || code != "killed_by_planner" {
+		t.Fatalf("code=%q ok=%v, want killed_by_planner", code, ok)
+	}
+	if !strings.Contains(short, reason) || !strings.Contains(text, reason) {
+		t.Fatalf("reason lost: short=%q text=%q", short, text)
 	}
 	_, complete := e.detachWork(42)
 	complete(nil)
